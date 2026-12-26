@@ -1,0 +1,467 @@
+\begin{compact}{7}
+\chapter{Synchronization and FreeRTOS}
+
+So far the tasks were independent. Here they share something, and the result may depend on the order in which they run. Three steps: (1) the problem and the tools, with exercises on paper; (2) a real spinlock in scratch-OS, with \cc{ldrex} and \cc{strex}; (3) FreeRTOS compared with our kernel.
+
+\section{Race conditions: two examples}
+\srcnote{week 7 notes, Unit 1, ``Try it: make DEMO=race run'', ``The lost update''; week 7 self-assessment, 1--2}
+
+\textbf{The shared counter} (\cc{DEMO=counter}). Two tasks add 1 to \cc{shared\_counter} one million times: expected 2\,000\,000, obtained for example 1\,314\,814, \textbf{different at every run} and without any error. The C line \cc{x = x + 1} is \textbf{three} instructions:
+\begin{asmcode}
+ldr  r0, [r1]     /* load:  copy the variable into the register */
+adds r0, #1       /* add:   in the register, private to the task */
+str  r0, [r1]     /* store: write the variable back */
+\end{asmcode}
+If the tick falls between load and store, the other task works on the old value:
+\begin{center}\small
+\begin{tabular}{@{}cllc@{}}
+\toprule
+\textbf{step} & \textbf{task A} & \textbf{task B} & \cc{x} \textbf{in memory} \\
+\midrule
+1 & load: \cc{r0} = 5 & & 5 \\
+2 & add: \cc{r0} = 6 & & 5 \\
+\multicolumn{4}{c}{\textit{tick: switch to B, \cc{r0} = 6 saved on A's stack}} \\
+3--5 & & load 5, add, store & 6 \\
+\multicolumn{4}{c}{\textit{switch to A, which finds \cc{r0} = 6 again}} \\
+6 & store 6 & & \textbf{6, should be 7} \\
+\bottomrule
+\end{tabular}
+\end{center}
+This is the \textbf{lost update}: B's update was overwritten. The register is \textbf{private} (saved at every switch), the variable is \textbf{shared}.
+
+\textbf{The shared UART} (\cc{DEMO=race}). A and B print lines of 100 letters and some come out mixed, always cut after 64 characters. \cc{printf} uses a 64-byte buffer, so one line takes \textbf{two} \cc{sys\_write} calls. Each \cc{sys\_write} is atomic (a system call runs to the end, because PendSV waits), but \textbf{the line is not}: a switch between the two calls puts B's bytes inside A's line.
+
+\begin{rulebox}[Definitions]
+\begin{itemize}
+\item \textbf{Atomic}: executed as a single step, no other task can run in the middle.
+\item \textbf{Shared resource}: something that several tasks use (variable, buffer, device).
+\item \textbf{Race condition}: the result depends on the \textbf{order} in which the steps of the tasks alternate.
+\item \textbf{Interleaving}: one of the possible orders of the steps.
+\item \textbf{Critical section}: the \textbf{smallest} piece of code that uses the shared resource and must not overlap with that of another task on the same resource.
+\end{itemize}
+\end{rulebox}
+\begin{pitfallbox}
+\textbf{A test that passes does not prove that there is no race.} In QEMU \cc{x = x + 1} never failed, because load, add and store were in the same translated block. On the real chip the switch can fall after any instruction. This is why the demo adds a pause (\cc{plus\_one}): it does not change the logic, it only makes the bug more likely.
+\end{pitfallbox}
+
+\section{Interleaving exercises}
+\srcnote{week 7 notes, ``Interleavings worked on a timeline'', ``Try it on paper: interleavings''; week 7 self-assessment, 1--2}
+
+Every update is three steps: load (a1), compute (a2), store (a3), and the same for B. The order inside each task does not change.
+
+\begin{rulebox}[Method: only the loads and the stores matter]
+\begin{enumerate}
+\item \textbf{All of A before B}, then \textbf{all of B before A}: the \textbf{correct} results.
+\item \textbf{Both loads before both stores}: they both start from the initial value and \textbf{the last store wins}. Two wrong results: only A, or only B.
+\end{enumerate}
+So at most \textbf{four} final values.
+\end{rulebox}
+\textbf{Example.} \cc{x} = 1, A: \cc{x = x * 2}, B: \cc{x = x + 3}.
+\begin{center}\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{order} & \textbf{one interleaving} & \cc{x} & \\
+\midrule
+A then B & a1 a2 a3 b1 b2 b3 & $1 \cdot 2 + 3 = 5$ & correct \\
+B then A & b1 b2 b3 a1 a2 a3 & $(1+3) \cdot 2 = 8$ & correct \\
+loads together, A last & a1 b1 b2 b3 a2 a3 & $1 \cdot 2 = 2$ & B lost \\
+loads together, B last & b1 a1 a2 a3 b2 b3 & $1 + 3 = 4$ & A lost \\
+\bottomrule
+\end{tabular}
+\end{center}
+If load, compute and store become a critical section, only 5 and 8 remain.
+\compactfig[0.98]{w7-interleavings_results.png}{All the 20 interleavings ($\binom{6}{3}$) of \cc{x + 1} and \cc{x + 2} from 0: only 2 give 3.}
+
+\textbf{With two increments each} (\cc{x} from 0, A and B do \cc{x = x + 1} twice): the maximum is 4, the minimum is \textbf{2}, not 1. An order that gives 2: A loads 0; B does a whole increment (\cc{x} = 1); A writes 1; B loads 1 for its second one; A does its whole second one (\cc{x} = 2); B writes 2.\\
+\emph{Why 1 is impossible}: the last store of the run belongs to a \textbf{second} increment. Its load happened after the first store of the same task, which wrote at least 1, and nobody ever writes less than 1. So it loads at least 1 and writes at least 2.
+
+\section{The critical-section problem}
+\srcnote{week 7 notes, ``The critical-section problem'', ``The three requirements''; week 7 self-assessment, 3}
+
+Every task repeats: \textbf{entry section} (asks to enter) $\to$ \textbf{critical section} $\to$ \textbf{exit section} (says it is done) $\to$ \textbf{remainder section} (the rest). Entry and exit are the \textbf{protocol} to design.
+\begin{rulebox}[The three requirements]
+\begin{enumerate}
+\item \textbf{Mutual exclusion}: at most one task in the critical section.
+\item \textbf{Progress}: if it is free and somebody wants to enter, one enters. A task in its remainder section cannot prevent it.
+\item \textbf{Bounded waiting}: after a task has asked to enter, the others can go ahead of it only a limited number of times (no starvation).
+\end{enumerate}
+And all this must hold for \textbf{any} interleaving, with no assumption about the speed or the order of the scheduler.
+\end{rulebox}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}L l L@{}}
+\toprule
+\textbf{protocol} & \textbf{violates} & \textbf{why} \\
+\midrule
+\cc{while (busy == 1) \{\}  busy = 1;} & mutual exclusion & test and set are \textbf{two steps}: A reads 0, switch, B reads 0 and enters, switch, A writes 1 and enters \\
+\cc{while (turn != A) \{\}}, exit \cc{turn = B} & progress & they enter only in turns: if B does not want to enter, A waits forever with the section free \\
+spinlock with \cc{ldrex}/\cc{strex} & bounded waiting & no turns: a task may find it busy at every attempt \\
+\cc{wait()} on a semaphore that starts from 0 by mistake & progress & nobody ever enters, so nobody ever calls \cc{signal} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Masking interrupts}
+\srcnote{week 7 notes, ``Solution 1: mask interrupts'', ``The limits of masking''; week 7 self-assessment, 4}
+
+On one CPU a task loses it only because of an interrupt or of a call of its own (yield, delay). With the tick masked, nobody can enter. This is what \cc{uart\_write} does with \cc{irq\_save()} and \cc{irq\_restore(saved)}: saving the old \cc{PRIMASK} lets sections nest. The limits:
+\begin{itemize}
+\item \textbf{Privileged code only}: in a task \cc{cpsid i} is \textbf{ignored}, without a fault (\cc{DEMO=cpsid}: lines still broken). It is intentional: otherwise a task could stop the tick and keep the CPU.
+\item \textbf{Latency}: \textbf{all} the interrupts wait, even the urgent ones that have nothing to do with it. Only for very few instructions.
+\item \textbf{One CPU only}: masking only applies to its own core.
+\end{itemize}
+Good inside the kernel, for a few instructions. Tasks need something else.
+
+\section{Hardware help: test-and-set, \texttt{ldrex}, \texttt{strex}}
+\srcnote{week 7 notes, ``Hardware help: atomic read-modify-write'', ``The Cortex-M3 way: ldrex and strex'', ``The exclusive monitor'', ``Memory barrier: dmb''; week 7 self-assessment, 7 and 9}
+
+You need an \textbf{atomic read-modify-write}. The classic example is \textbf{test-and-set}: in a single step it reads the old value and writes 1. If it returns 0 the lock was free and now it is yours; if it returns 1 it belongs to somebody else. x86 has such instructions (\cc{xchg}); the Cortex-M3 uses a \textbf{pair}:
+\begin{asmcode}
+ldrex r1, [r0]       /* reads [r0] and starts to "watch" */
+strex r2, r1, [r0]   /* writes only if nothing happened after the ldrex */
+                     /* r2 = 0: written.   r2 = 1: failed, nothing written */
+\end{asmcode}
+\textbf{Exclusive monitor}, the hardware that decides:
+\begin{itemize}
+\item Two states, \textbf{Open} and \textbf{Exclusive}. \cc{ldrex} sets it to Exclusive. \cc{strex} writes only if it is Exclusive and \textbf{always} sets it back to Open.
+\item \textbf{Every entry to or exit from an exception} sets it back to Open: even a tick that does not change task.
+\item Another task can run only after an exception, so an interrupted \cc{strex} \textbf{fails} and the task retries with the new value.
+\end{itemize}
+\begin{pitfallbox}
+\begin{itemize}
+\item The pair is \textbf{not} uninterruptible. It means ``either nothing happened in between, or the write does not take place and you know it''.
+\item The monitor \textbf{does not compare values}: the \cc{strex} fails even if the word has not changed.
+\item \cc{r2} = \textbf{0} means \textbf{success}.
+\end{itemize}
+\end{pitfallbox}
+
+\textbf{\cc{dmb}} (data memory barrier): every memory access written before it completes before any access written after it starts. Complex CPUs and multi-cores reorder accesses, and a write of the critical section could become visible \textbf{after} the release of the lock. Rule: \textbf{\cc{dmb} after taking the lock and before releasing it}. The Cortex-M3 reorders very little, but this way the code is correct on every ARM core.
+
+\needspace{20\baselineskip}
+\section{The spinlock in scratch-OS}
+\srcnote{week 7 notes, Unit 2; week 7 self-assessment, 7--11}
+
+\subsection*{Shared memory}
+The partitions stop the tasks from sharing. A 1 KB \cc{.shared} block is added at \cc{0x20003000}, after the three partitions, opened by \textbf{MPU region 2}: fixed, set once in \cc{mpu\_init}, never changed by the switches. \cc{RBAR = 0x20003012}, \cc{RASR = 0x13060013} (\cc{SIZE} = 9).
+\begin{itemize}
+\item \cc{SHARED} puts a variable there: \cc{\_\_attribute\_\_((section(".shared")))}.
+\item The section is \cc{(NOLOAD)}: no initial values in Flash, everything starts from 0. A \cc{= 5} is silently lost. For the locks this is fine: \textbf{0 = free}.
+\item \cc{printf("...", shared\_counter)} works even though \cc{sys\_write} only accepts the partition or Flash: the value is passed in a register, and the formatted buffer is on the task's stack.
+\end{itemize}
+
+\needspace{23\baselineskip}
+\subsection*{The code}
+\begin{asmcode}
+spin_lock:                       /* r0 = address of the lock */
+spin_lock_try:
+    ldrex r1, [r0]
+    cmp   r1, #0                 /* free? */
+    bne   spin_lock_wait         /* no: give up the CPU */
+    mov   r1, #1
+    strex r2, r1, [r0]
+    cmp   r2, #0                 /* written? */
+    bne   spin_lock_try          /* no: retry at once */
+    dmb                          /* protected accesses start from here */
+    bx    lr                     /* the lock is mine */
+spin_lock_wait:
+    push  {r0, lr}               /* the bl destroys both */
+    bl    task_yield             /* meanwhile the lock holder runs */
+    pop   {r0, lr}
+    b     spin_lock_try
+
+spin_unlock:
+    dmb                          /* protected accesses complete first */
+    mov   r1, #0
+    str   r1, [r0]               /* ordinary store */
+    bx    lr
+\end{asmcode}
+\cc{spin\_lock\_busy} is the same, but the first \cc{bne} goes back to \cc{spin\_lock\_try}: \textbf{busy waiting}, the task spins.
+\begin{itemize}
+\item \textbf{Why save \cc{lr}}: \cc{bl} writes its own return address there, and the final \cc{bx lr} would no longer return to the caller. \textbf{Why \cc{r0}}: \cc{task\_yield} puts its result there, and the address of the lock is still needed. \textbf{Two registers}: the stack must stay a multiple of 8 bytes at every call.
+\item \textbf{\cc{unlock} is an ordinary store}: as long as the lock is 1 nobody else can write it, because the \cc{strex} is reached only after reading 0.
+\end{itemize}
+
+\subsection*{The cost of waiting, with one CPU}
+If the lock is busy, its holder \textbf{is not running}, because you are. So busy waiting wastes \textbf{the whole slice}. With \textbf{spin-then-yield} the visit lasts about 0 ticks.
+\compactfig[0.9]{w7-spin_vs_yield.png}{Top, busy waiting: half of the slots are thrown away, and the trace cannot show it, because for the kernel a spinning task is RUNNING. Bottom, spin-then-yield.}
+\begin{center}\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{build} & \textbf{lock} & \textbf{result} & \textbf{last tick (average)} \\
+\midrule
+no lock & & wrong & 112 \\
+\cc{DEMO=spin} & \cc{spin\_lock\_busy} & correct & 259 \\
+\cc{make run} & \cc{spin\_lock} & correct & 171 \\
+\bottomrule
+\end{tabular}
+\end{center}
+With \textbf{two cores} busy waiting makes sense: the holder runs on the other core and releases it soon.
+
+\begin{rulebox}[What the spinlock guarantees]
+\textbf{Yes}: mutual exclusion, progress, works unprivileged, survives preemption.\\
+\textbf{No}: bounded waiting, any check on the owner (anyone can unlock), a free wait. \textbf{Never in an interrupt handler}: if the lock belongs to the interrupted task, the handler waits forever. And it must be held for a short time.
+\end{rulebox}
+
+\section{Semaphores}
+\srcnote{week 7 notes, ``The semaphore'', ``Three uses, by initial value''; week 7 self-assessment, 5}
+
+A \textbf{semaphore} is a counter of \textbf{permits} plus a list of BLOCKED tasks. A task that finds no permit \textbf{sleeps}, it does not use the CPU.
+\begin{ccode}
+wait(S):    if (S.count > 0) S.count--;
+            else block the caller in S.list       /* RUNNING -> BLOCKED */
+signal(S):  if (S.list not empty) wake one task   /* BLOCKED -> READY */
+            else S.count++;
+\end{ccode}
+Both are atomic. Other names: P and V (Dijkstra), down and up, \textbf{take and give} in FreeRTOS.
+\begin{pitfallbox}
+If somebody is waiting, \cc{signal} hands them the permit \textbf{directly} and the counter \textbf{does not change}. It goes up only if nobody is waiting.
+\end{pitfallbox}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\textbf{initial value} & \textbf{use} & \textbf{example} \\
+\midrule
+$N > 1$ & \textbf{counting} & $N$ equal resources: 3 DMA buffers for 5 tasks \\
+1 & \textbf{binary} (mutual exclusion) & \cc{wait} = entry section, \cc{signal} = exit section \\
+0 & \textbf{signalling} & ``B waits for A's go-ahead'': B calls \cc{wait}, A calls \cc{signal}. An interrupt handler can do it too, because \cc{signal} never blocks \\
+\bottomrule
+\end{tabularx}
+\end{center}
+A \cc{signal} that arrives before the \cc{wait} \textbf{is not lost}: the counter remembers it.
+\compactfig[0.85]{w7-semaphore_trace.png}{Semaphore initialised to 1: the counter stays 0 as long as somebody is waiting.}
+
+\textbf{A complete trace}, semaphore at 2:
+\begin{center}\small
+\begin{tabular}{@{}lccll@{}}
+\toprule
+\textbf{operation} & \textbf{count} & \textbf{list} & \textbf{with a permit} & \\
+\midrule
+A wait & 1 & -- & A & \\
+B wait & 0 & -- & A, B & \\
+C wait & 0 & C & A, B & C is BLOCKED \\
+D wait & 0 & C, D & A, B & D is BLOCKED \\
+A signal & 0 & D & B, C & C gets A's permit \\
+B signal & 0 & -- & C, D & \\
+C signal & 1 & -- & D & nobody is waiting: count + 1 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Check}: free permits + permits held = initial value, in every row.
+
+\textbf{Never rely on the order.} The scheduler decides which waiting task enters first. A program that works only because B runs before C is wrong: you can rely only on what the primitive guarantees.
+
+\section{Mutexes, and the family of primitives}
+\srcnote{week 7 notes, ``The mutex'', ``The family of primitives''; week 7 self-assessment, 6}
+
+A \textbf{mutex} is a lock where the waiting task \textbf{blocks}, and which has an \textbf{owner}: only the task that took it can release it.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{binary semaphore} & \textbf{mutex} \\
+\midrule
+owner & no & \textbf{yes} \\
+who can release it & any task, even an interrupt handler & only the task that took it \\
+release by mistake & allowed: count becomes 2 and \textbf{two tasks enter}, silently & \textbf{error} detected \\
+use & mutual exclusion or signalling & mutual exclusion only \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{Practical rule}: a mutex to \textbf{protect data}, a semaphore to \textbf{count or signal}.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L l L@{}}
+\toprule
+\textbf{primitive} & \textbf{how a task waits} & \textbf{owner} & \textbf{where it is used} \\
+\midrule
+masking & no switch possible & -- & a few instructions in the kernel, one CPU \\
+spinlock & spinning (or yielding) & no & short sections, better with several cores \\
+semaphore & BLOCKED & no & counting, signalling, excluding \\
+mutex & BLOCKED & yes & protecting data \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{FreeRTOS and our kernel, side by side}
+\srcnote{week 7 notes, Unit 3, ``Your kernel and FreeRTOS, side by side'' -- ``New idea 2: critical sections with BASEPRI''}
+
+FreeRTOS is a small real-time kernel in C, with an MIT licence. The part that depends on the CPU is called the \textbf{port} (here \cc{ARM\_CM3}). \textbf{You never modify the kernel}: you configure it in \cc{FreeRTOSConfig.h} and extend it with \textbf{hooks}, functions of yours that the kernel calls. The board drivers are in the \textbf{BSP} (\cc{bsp/}), the programs in \cc{apps/}.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}L L L@{}}
+\toprule
+\textbf{scratch-OS} & \textbf{FreeRTOS} & \textbf{difference} \\
+\midrule
+\cc{struct tcb}, \cc{sp} first & \cc{TCB\_t}, \cc{pxTopOfStack} first & no state field: the state is \textbf{the list} the task is in \\
+\cc{task\_init\_stack} & \cc{pxPortInitialiseStack} & \cc{r0} = \cc{pvParameters}: the task receives an argument \\
+\cc{PendSV\_Handler} & \cc{xPortPendSVHandler} & same steps; it saves \cc{lr} on MSP and raises \cc{BASEPRI} while choosing \\
+\cc{task\_increment\_tick} & \cc{xTaskIncrementTick} & \textbf{sorted delay list}: it looks only at the first one, not at all the tasks \\
+\cc{task\_switch\_context} & \cc{vTaskSwitchContext} & chooses by \textbf{priority} \\
+one table in a circle & \cc{pxReadyTasksLists[]} & \textbf{one ready list per priority} \\
+quantum of 5 ticks & time slice = \textbf{1 tick} & only among tasks of equal priority \\
+\cc{task\_exit} if the task returns & \cc{prvTaskExitError} & a FreeRTOS task \textbf{must never return} \\
+\cc{idle\_task} with \cc{wfi} & \cc{prvIdleTask} & frees the memory of deleted tasks; here it does not sleep \\
+unprivileged tasks, MPU & \textbf{privileged} tasks, no MPU & no memory protection in this port \\
+\cc{irq\_save}, \cc{PRIMASK} & \cc{taskENTER\_CRITICAL}, \cc{BASEPRI} & see below \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{rulebox}[How FreeRTOS chooses the task]
+A READY task of the \textbf{highest} priority that has one \textbf{always} runs; among equals, round robin at \textbf{1 tick}. Priorities go from 0 (idle) to \cc{configMAX\_PRIORITIES} $-$ 1 = 4: higher number = more urgent. If a more urgent task becomes READY, it takes the CPU \textbf{at once}. There is no aging.
+\end{rulebox}
+
+\textbf{\cc{BASEPRI} versus \cc{PRIMASK}.} \cc{PRIMASK} blocks all the interrupts. \cc{BASEPRI} blocks only those whose urgency is \textbf{equal to or lower than} the threshold written (0 = none). FreeRTOS writes \cc{configMAX\_SYSCALL\_INTERRUPT\_PRIORITY} = 191, which in the 3 bits used is \cc{0xA0}: SysTick and PendSV (\cc{0xE0}) are blocked, so \textbf{no switch}; a more urgent interrupt, for example an alarm, is still served, but cannot call the kernel. Sections nest with the counter \cc{uxCriticalNesting}: only the last exit unmasks. It works in a task because here the tasks are privileged.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\textbf{\cc{FreeRTOSConfig.h}} & \textbf{value} & \\
+\midrule
+\cc{configUSE\_PREEMPTION} & 1 & a more urgent READY task takes the CPU at once \\
+\cc{configUSE\_TIME\_SLICING} & 1 & equals alternate at every tick \\
+\cc{configMAX\_PRIORITIES} & 5 & priorities 0--4 \\
+\cc{configTICK\_RATE\_HZ} & 100 & it is a \textbf{frequency}: 10 ms tick \\
+\cc{configMINIMAL\_STACK\_SIZE} & 256 & in \textbf{words}: 1 KB \\
+\cc{configTOTAL\_HEAP\_SIZE} & 64 KB & TCBs and stacks come from the \textbf{heap} \\
+\cc{configCHECK\_FOR\_STACK\_OVERFLOW} & 2 & checks the stack at every switch (filled with \cc{0xA5}) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Writing tasks in FreeRTOS}
+\srcnote{week 7 notes, ``The task function'', ``Creating tasks and starting the scheduler'', ``The periodic-task template'', ``Try it: write starve, then the fix''; week 7 self-assessment, 12--14}
+
+\begin{ccode}
+static void vPrintTask(void *pvParameters) {
+    const char *name = (const char *)pvParameters;       /* "A" or "B" */
+    for (;;) {                                           /* never returns */
+        console_print("%s: tick %lu\n", name,
+                      (unsigned long)xTaskGetTickCount());
+        vTaskDelay(pdMS_TO_TICKS(500));                  /* 50 tick BLOCKED */
+    }
+}
+int main(void) {
+    xTaskCreate(vPrintTask, "A", configMINIMAL_STACK_SIZE, "A", 1, NULL);
+    xTaskCreate(vPrintTask, "B", configMINIMAL_STACK_SIZE, "B", 1, NULL);
+    vTaskStartScheduler();                               /* does not return */
+    for (;;) { }                                         /* out of heap */
+}
+\end{ccode}
+The calls to know:
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+\cc{xTaskCreate(f, "name", stack, arg, prio, \&h)} & function, name for debugging, stack \textbf{in words} (256 = 1024 bytes), argument for \cc{pvParameters}, priority, handle or \cc{NULL}. Returns \cc{pdPASS}. Can be called at any time \\
+\cc{vTaskStartScheduler()} & creates the idle task, starts SysTick and the first task. \textbf{It never returns}: MSP restarts from its initial value, the stack of \cc{main} is lost \\
+\cc{vTaskSuspend(NULL)} & parks the task forever: the right way to end \\
+\cc{xTaskGetTickCount()} & ticks since the start, type \cc{TickType\_t} \\
+\cc{pdMS\_TO\_TICKS(ms)} & milliseconds to ticks: 500 ms = 50 \\
+\cc{vTaskDelay(n)} & BLOCKED for $n$ ticks \textbf{from now} (relative) \\
+\cc{vTaskDelayUntil(\&last, T)} & BLOCKED until \cc{last + T}, then \cc{last += T} (absolute) \\
+\cc{console\_print(...)} & the BSP printf: \textbf{formats outside} the critical section, then sends the whole line inside it \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{pitfallbox}[Which task starts first?]
+Among the tasks created before \cc{vTaskStartScheduler}, \textbf{the last one created among those of highest priority} starts: each \cc{xTaskCreate} makes the new task the current one if its priority is \textbf{greater than or equal}. In the example above B starts.
+\end{pitfallbox}
+
+\subsection*{The periodic task}
+\begin{ccode}
+TickType_t last = xTaskGetTickCount();      /* once, outside the loop */
+for (;;) {
+    /* work */
+    vTaskDelayUntil(&last, T);              /* next wake-up: last + T */
+}
+\end{ccode}
+With \cc{vTaskDelay(T)} the next wake-up is \textbf{this wake-up + work + T} (plus the wait for the CPU): the delay accumulates.
+\compactfig[0.9]{w7-periodic_drift.png}{Same work, two delays, $T = 10$. After 10 iterations P1 is 17 ticks late.}
+
+\subsection*{Starvation and priorities}
+\cc{High} (priority 2) works without ever blocking: \cc{Low} (1) \textbf{never runs}. The fix is one line in the loop of \cc{High}: \cc{vTaskDelay(1)}. One tick is enough, because as soon as \cc{High} blocks, the most urgent READY task left runs.
+\compactfig[0.9]{w7-starve_timeline.png}{Bottom: the delay of \cc{Low} ends at tick 12, but \cc{High} is more urgent, so \cc{Low} runs at 14.}
+\textbf{Lesson}: a high-priority task must \textbf{block} when it has nothing urgent to do.
+
+\section{True or false}
+\begin{truefalse}
+1 & If the test always gives the right result, there is no race. & \textbf{False}: you must reason about every interleaving. \\
+2 & A switch inside a critical section is always an error. & \textbf{False}: it is enough that the other task does not enter its own. \\
+3 & A task can protect itself with \cc{cpsid i}. & \textbf{False}: ignored when unprivileged. \\
+4 & \cc{strex} with \cc{r2} = 0 means failed. & \textbf{False}: 0 = written. \\
+5 & A tick without a change of task makes the \cc{strex} fail. & \textbf{True}: every exception clears the monitor. \\
+6 & The unlock needs \cc{strex}. & \textbf{False}: an ordinary store, after \cc{dmb}. \\
+7 & The spinlock guarantees bounded waiting. & \textbf{False}. \\
+8 & With one CPU busy waiting can end within the same slice. & \textbf{False}: the holder cannot run. \\
+9 & \cc{signal} always increments the counter. & \textbf{False}: not if somebody is waiting. \\
+10 & A \cc{signal} with nobody waiting is lost. & \textbf{False}: the counter remembers it. \\
+11 & An interrupt handler can release a mutex. & \textbf{False}: it is not the owner. \\
+12 & In FreeRTOS the stack size is given in bytes. & \textbf{False}: in words. \\
+13 & In FreeRTOS priority 0 is the highest. & \textbf{False}: it is the lowest, that of idle. \\
+14 & \cc{vTaskDelayUntil} drifts if the work is shorter than T. & \textbf{False}: exact period. \\
+15 & \cc{BASEPRI} also blocks interrupts more urgent than the threshold. & \textbf{False}: only equal or less urgent ones. \\
+\end{truefalse}
+
+\section{Open questions}
+\qa{1. What is a race condition? Give an example.}{A bug where the result depends on the order in which the steps of tasks sharing something run. Two tasks run \texttt{x = x + 1}: both load the same value, both add 1, and the second store overwrites the first, so one update is lost.}
+\qa{2. State the three requirements of a critical-section protocol.}{Mutual exclusion: at most one task inside. Progress: if the section is free and some task wants it, one gets in, and tasks in their remainder section cannot prevent it. Bounded waiting: a waiting task enters after a limited number of other entries.}
+\qa{3. Why does a simple flag not work as a lock?}{Testing the flag and setting it are two steps. A task can be preempted between them; another task also finds the flag free, and both enter. Test and set must be one atomic operation.}
+\qa{4. How do \texttt{ldrex} and \texttt{strex} give an atomic update?}{\texttt{ldrex} loads a word and sets the exclusive monitor. \texttt{strex} stores only if the monitor is still set and reports the result. Any exception clears the monitor, so if another task may have run, the store fails and the task tries again.}
+\qa{5. Why is \texttt{dmb} needed in a lock?}{The CPU may complete memory accesses in a different order. A \texttt{dmb} after taking the lock and one before releasing it keep all accesses of the critical section between the two.}
+\qa{6. Compare a spinlock and a semaphore.}{A task waiting on a spinlock keeps using the CPU; it needs only atomic instructions and suits short sections, above all with several cores. A task waiting on a semaphore is BLOCKED and uses no CPU, but the kernel must manage a list of waiting tasks.}
+\qa{7. What is the difference between a mutex and a binary semaphore?}{A mutex has an owner and only the owner can release it, so a wrong release is detected. A binary semaphore can be signalled by any task or handler, so it can also be used for signalling.}
+\qa{8. How does FreeRTOS choose the next task?}{There is one ready list per priority. The scheduler takes the highest-priority non-empty list; tasks in the same list take turns, one tick each. The idle task has priority 0 and is always ready.}
+\qa{9. Why does FreeRTOS use BASEPRI instead of PRIMASK?}{PRIMASK masks every interrupt. BASEPRI masks only those at or below a priority threshold, so the kernel is protected while more urgent interrupts are still served.}
+
+\section{Exercises}
+\exer{1. Interleaving}{like week 7 self-assessment, 1}
+\cc{x} = 4. A: \cc{x = x - 1}, B: \cc{x = x * 3}. All the final values, one interleaving for each, which ones are correct.
+
+\exer{2. Lost updates}{week 7 self-assessment, 2}
+Counter at 10, A and B do 3 increments. A loads 10, then B does all of its own, then A completes its own. Final value? How many lost, and whose?
+
+\exer{3. Trace of a semaphore}{like week 7 self-assessment, 5}
+Initial count 2: A wait, B wait, C wait, B signal, A signal, D wait, C signal, D signal. Count, list and permits after every step.
+
+\exer{4. \cc{ldrex} and \cc{strex}}{like week 7 self-assessment, 7}
+\cc{L} = 0, lock with \cc{spin\_lock}. (1) A: \cc{ldrex}. (2) Tick, switch to B. (3) B: \cc{ldrex}, \cc{strex}, enters. (4) Tick, switch to A. (5) A: \cc{strex}. What are A's \cc{r1}, B's \cc{r2}, A's \cc{r2} and \cc{L}? What does A do next? And if in (2) the tick had not changed task?
+
+\exer{5. The cost of waiting}{like week 7 self-assessment, 10}
+Quantum 5 ticks. A holds the lock, was interrupted and still needs 7 ticks. At tick 0 B starts and asks for the lock. When does A release it, and how many ticks does B waste, with busy waiting and with spin-then-yield?
+
+\exer{6. Delay}{like week 7 self-assessment, 12}
+$T = 10$, work 3, 1, 4, 2 ticks in iterations 0--3, first wake-up at 0, task alone. Wake-ups of iterations 0--4 with \cc{vTaskDelay} and \cc{vTaskDelayUntil}.
+
+\exer{7. Which one starts?}{like week 7 self-assessment, 13}
+Created in this order: P (2), Q (3), R (3), S (1), none of them blocks for now. Which one runs first? If both priority 3 tasks block, which one runs?
+
+\subsection*{Solutions}
+\soln{1}{A then B: $(4-1) \cdot 3 = 9$. B then A: $12 - 1 = 11$. Loads together: A last 3 (a1 b1 b2 b3 a2 a3), B last 12 (b1 a1 a2 a3 b2 b3). Correct: 9 and 11.}
+\soln{2}{B brings it to 13. A writes $10 + 1 = 11$, then 12 and 13. Final \textbf{13} instead of 16: B's 3 are lost.}
+\soln{3}{(count; list; permits): A wait (1; --; A). B wait (0; --; A, B). C wait (0; C; A, B). B signal (0; --; A, C). A signal (1; --; C). D wait (0; --; C, D). C signal (1; --; D). D signal (2; --; nobody).}
+\soln{4}{A's \cc{r1} = 0, B's \cc{r2} = 0 and \cc{L} = 1: the lock is B's. A's \cc{r2} = \textbf{1}: the exceptions cleared the monitor, nothing written. A retries: \cc{ldrex} reads 1, so \cc{task\_yield}. Without a change of task A's \cc{strex} fails \textbf{anyway}; then it reads 0 again, the second one succeeds and the lock is A's.}
+\soln{5}{Busy: 0--5 B spins, 5--10 A, 10--15 B spins, 15--17 A. Release at \textbf{17}, 10 ticks wasted. With the yield: release at \textbf{7}, about 0 wasted.}
+\soln{6}{\cc{vTaskDelay}: 0, 13, 24, 38, 50 (late by $3+1+4+2 = 10$). \cc{vTaskDelayUntil}: 0, 10, 20, 30, 40.}
+\soln{7}{\textbf{R}: the last one created among those of priority 3. With Q and R blocked, P (2) runs.}
+
+\begin{reviewsheet}
+\fsec{Race condition}
+\cc{x = x + 1} & load, add, store: a switch in the middle loses an update \\
+exercises & correct: A then B, B then A. Wrong: both loads before the stores, the last store wins. At most 4 values \\
+three requirements & \textbf{mutual exclusion}, \textbf{progress}, \textbf{bounded waiting} \\
+\cc{busy} test then set & violates mutual exclusion \\
+fixed turns & violate progress \\
+\fseg{Tools}
+masking & a few instructions in the kernel, one CPU \\
+\cc{ldrex}/\cc{strex} & \cc{strex} writes only if nobody got in: \textbf{0 = success} \\
+spinlock & busy wait, no owner, no bounded waiting; never in an interrupt handler \\
+semaphore & counter + queue. \cc{wait}: takes or BLOCKED. \cc{signal}: \textbf{hands over the permit} or increments \\
+initial values & 1 exclusion, 0 signal, $N$ resources \\
+mutex & has an owner: only the task that takes it releases it \\
+\fseg{FreeRTOS}
+which one runs & the READY task with the highest priority; among equals round robin at 1 tick. High number = urgent \\
+which one starts & the last one created among those of highest priority \\
+tick & 100 Hz = 10 ms; \cc{pdMS\_TO\_TICKS(500)} = 50 \\
+\cc{xTaskCreate} & function, name, stack in \textbf{words}, argument, priority, handle \\
+periodic & \cc{xLast = xTaskGetTickCount(); for (;;) \{ work; vTaskDelayUntil(\&xLast, T); \}} \\
+forbidden & leaving the function of a task: use \cc{vTaskSuspend(NULL)} or an infinite loop \\
+critical section & \cc{taskENTER\_CRITICAL()} uses \cc{BASEPRI}: it masks only the interrupts that may call the kernel \\
+\end{reviewsheet}
+\end{compact}

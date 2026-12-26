@@ -1,0 +1,485 @@
+\begin{compact}{11}
+\chapter{File systems and flash memory}
+
+So far everything lived in RAM and disappeared at power-off. This week keeps the data in \textbf{files}. Three parts: (1) the structures on the disk, FAT and inodes, with the calculations; (2) a real FAT12 disk under FreeRTOS; (3) flash memory and how to survive a power cut. The prof said that the first part of the exam has exercises like those of the slides: \textbf{following a FAT chain}, \textbf{finding a sector}, \textbf{counting the blocks of a file with inodes}.
+
+\section{The basic words}
+\srcnote{week 11 notes, ``What a file system provides'' -- ``The layout of a disk''}
+
+The device can do only two things: \textbf{read block $n$} and \textbf{write block $n$}. On top of it the file system builds the \textbf{files} (bytes with a name and a size), the \textbf{directories} (lists of names) and the \textbf{metadata} (sizes, dates, which blocks belong to whom, which ones are free).
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\textbf{word} & \textbf{belongs to} & \textbf{meaning} \\
+\midrule
+sector & the device & the smallest unit that can be read or written, usually 512 bytes \\
+block & the file system (Unix) & 1 or more sectors, often 1 or 4 KB \\
+cluster & the file system (FAT) & the same, in FAT; \textbf{numbered from 2} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{rulebox}[Slack (internal fragmentation)]
+A file always receives \textbf{whole} clusters. \[ \text{clusters} = \ceil{\frac{\text{size}}{\text{bytes per cluster}}} \qquad \text{slack} = \text{clusters} \cdot \text{bytes per cluster} - \text{size} \]
+\cc{DATA.TXT}, 1\,700 bytes, 512-byte clusters: 4 clusters, slack $2\,048 - 1\,700 = 348$ bytes.
+\end{rulebox}
+\textbf{Large} clusters: small tables, more waste. \textbf{Small} clusters: the opposite. Here 1~KB = 1\,024 bytes, 1~MB = 1\,024~KB and so on.
+
+\textbf{The layout} is always the same: description of the volume, metadata, data. In FAT: boot sector, FAT (2 copies), root directory, data. In Unix: boot block, superblock, bitmap, inode table, data. The first sector is what lets the system \textbf{recognise} the file system.
+
+\section{Four ways to allocate the blocks}
+\srcnote{week 11 notes, ``Contiguous allocation'' -- ``The four methods compared''; week 11 self-assessment, 1}
+
+\begin{itemize}
+\item \textbf{Contiguous}: a run of consecutive blocks; the directory keeps \textbf{start and length}. Block $k$ = start + $k$.
+\item \textbf{Linked}: every block contains the number of the next one; the directory keeps the first.
+\item \textbf{FAT}: like linked, but all the pointers are in \textbf{one table} at the beginning of the disk, which is kept in RAM.
+\item \textbf{Indexed}: every file has an \textbf{index block} with the numbers of its blocks, in order.
+\end{itemize}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L l l L@{}}
+\toprule
+\textbf{method} & \textbf{access to block $k$} & \textbf{fragmentation} & \textbf{growing} & \textbf{if one piece is damaged} \\
+\midrule
+contiguous & 1 read, with a calculation & \textbf{external} & hard & you lose only that block \\
+linked & read the $k$ blocks before it & none & easy & you lose all the rest of the file \\
+FAT & $k$ steps, but in RAM & none & easy & the table is critical: 2 copies \\
+indexed & 1 read of the index (inode: up to 3) & none & easy & the index block is critical \\
+\bottomrule
+\end{tabularx}
+\end{center}
+``None'' refers to \textbf{external} fragmentation: the slack is always there. It is a typical exam question: for each method be able to give \textbf{one advantage, one problem and one use}.
+\begin{itemize}
+\item \textbf{Contiguous}: files written once and never changed (firmware, CD-ROM). \textbf{FAT}: SD cards, USB sticks, growing logs. \textbf{Indexed}: large files read at random (databases), Unix file systems.
+\end{itemize}
+\begin{pitfallbox}
+Keeping the FAT in RAM is fast but \textbf{dangerous}: if the power fails before it is written back, disk and memory do not match and the file system is corrupted. FAT has no journal.
+\end{pitfallbox}
+
+\section{The FAT12 disk: finding the areas}
+\srcnote{week 11 notes, ``The boot sector'' -- ``Example: where the areas of our disk start''; week 11 self-assessment, 3; \texttt{file-systems.md}, ex 5}
+
+The \textbf{boot sector} (sector 0) contains the fields of the volume. 2-byte numbers are \textbf{little-endian}: the low byte comes first, so \cc{40 0b} = \cc{0x0B40} = 2\,880.
+\begin{center}\small
+\begin{tabular}{@{}llr@{\hspace{2em}}llr@{}}
+\toprule
+\textbf{field} & \textbf{bytes} & \textbf{value} & \textbf{field} & \textbf{bytes} & \textbf{value} \\
+\midrule
+bytes per sector & \cc{00 02} & 512 & root entries & \cc{e0 00} & 224 \\
+sectors per cluster & \cc{01} & 1 & total sectors & \cc{40 0b} & 2\,880 \\
+reserved sectors & \cc{01 00} & 1 & sectors per FAT & \cc{09 00} & 9 \\
+number of FATs & \cc{02} & 2 & & & \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{rulebox}[The five formulas]
+\begin{enumerate}
+\item first FAT = reserved
+\item root directory = reserved + n. of FATs $\times$ sectors per FAT
+\item root sectors = $\ceil{\text{root entries} \times 32 / \text{bytes per sector}}$
+\item data area = root directory + root sectors
+\item \textbf{cluster $n$ = data area + $(n-2)$ $\times$ sectors per cluster}
+\end{enumerate}
+The $-2$ is there because entries 0 and 1 are reserved: the first cluster of the data area is number \textbf{2}.
+\end{rulebox}
+\compactfig[1]{w11-fat12-layout.png}{The disk of this week: FAT at 1, root at $1 + 2 \cdot 9 = 19$, data at $19 + 14 = 33$. Cluster 4 is at sector $33 + 2 = 35$.}
+\textbf{The other way round}, for sector $s$: $n = \lfloor (s - \text{data area}) / \text{sectors per cluster} \rfloor + 2$. Sector 39 is cluster $39 - 33 + 2 = 8$.
+\begin{pitfallbox}
+\begin{itemize}
+\item 224 is the number of root \textbf{entries}, not of sectors: they take $224 \cdot 32 / 512 = 14$ sectors.
+\item In the data area \textbf{nothing is skipped}: sector 33 is already cluster 2. In class 35 came out as the first data sector, but that is cluster 4 (remark in the notes).
+\item With several sectors per cluster do not forget the multiplication: data at 600, 4 sectors per cluster, cluster 10 = $600 + 8 \cdot 4 = 632$.
+\end{itemize}
+\end{pitfallbox}
+
+\textbf{The directory entry} is \textbf{32 bytes}: name 8 + 3 (no dot, padded with spaces), attributes (\cc{0x10} directory, \cc{0x20} file, \cc{0x08} label), \textbf{first cluster} at offset 26 (2 bytes) and \textbf{size} at offset 28 (4 bytes). The size is needed because the last cluster is usually not full: the chain says where the bytes are, the size says where they end.
+
+\section{Reading a FAT12 entry and following the chain}
+\srcnote{week 11 notes, ``How to read a FAT12 entry'', ``Example: following DATA.TXT's chain'', ``Try it on paper: FAT''; week 11 self-assessment, 2, 7, 8; \texttt{file-systems.md}, ex 1--3}
+
+\textbf{Entry $n$} contains the number of the cluster that comes \textbf{after} $n$. In FAT12 it has 12 bits, so \textbf{two entries fit in 3 bytes}.
+\begin{rulebox}[Method: decoding entry $n$]
+\begin{enumerate}
+\item offset = $\lfloor n \cdot 3 / 2 \rfloor$, counted from the start of the FAT.
+\item Take 2 bytes from there and \textbf{swap} them: word = byte[offset] + 256 $\cdot$ byte[offset + 1].
+\item $n$ \textbf{even}: keep the 3 \textbf{low} hex digits (\cc{word \& 0xFFF}). $n$ \textbf{odd}: keep the 3 \textbf{high} ones (\cc{word >{}> 4}).
+\end{enumerate}
+\cc{0x000}: free. \cc{0xFF7}: bad cluster. \cc{0xFF8}--\cc{0xFFF}: \textbf{end of file}. Anything else: number of the next cluster.
+\end{rulebox}
+\textbf{Shortcut for groups of 3 bytes} (\cc{file-systems.md}, Conventions): with the bytes $b_0\,b_1\,b_2$, the even entry is [low digit of $b_1$][$b_0$], the odd one is [$b_2$][high digit of $b_1$]. With \cc{07 80 00} (entries 6 and 7): \cc{0}\,\cc{07} = 7 and \cc{00}\,\cc{8} = 8.
+\compactfig[1]{w11-fat12-entry.png}{The middle byte \cc{80} is split: the low digit (0) goes to entry 6, the high one (8) to entry 7.}
+
+\textbf{Example}: the FAT begins with \cc{f0 ff ff ff ff ff 06 f0 ff 07 80 00 ff 0f 00 00}, and the directory says that \cc{DATA.TXT} starts at cluster 4 and is 1\,700 bytes long.
+\begin{center}\small
+\begin{tabular}{@{}cclccc@{}}
+\toprule
+\textbf{cluster} & \textbf{offset} & \textbf{bytes $\to$ word} & \textbf{keep} & \textbf{entry} & \textbf{sector} \\
+\midrule
+4 & 6 & \cc{06 f0} $\to$ \cc{0xF006} & low & \cc{0x006} $\to$ 6 & 35 \\
+6 & 9 & \cc{07 80} $\to$ \cc{0x8007} & low & \cc{0x007} $\to$ 7 & 37 \\
+7 & 10 & \cc{80 00} $\to$ \cc{0x0080} & high & \cc{0x008} $\to$ 8 & 38 \\
+8 & 12 & \cc{ff 0f} $\to$ \cc{0x0FFF} & low & \cc{0xFFF}: end & 39 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Read sectors 35, 37, 38, 39 and stop at 1\,700 bytes. Check: $\ceil{1\,700/512} = 4$ clusters, like the chain. The file is \textbf{fragmented}: cluster 5 belongs to \cc{NOTES.TXT}.
+\compactfig[1]{w11-data-chain.png}{The FAT says where to go next, the layout says which sector to read.}
+
+In code it is a loop of a few lines (\cc{apps/fatwalk.c}, simplified):
+\begin{ccode}
+while (ulCluster < 0xFF8) {                       /* end of chain? */
+    ulOffset = ulCluster * 3 / 2;                 /* integer division */
+    ulEntry  = pucFat[ulOffset] | (pucFat[ulOffset + 1] << 8);
+    ulNext   = (ulCluster % 2 == 0) ? (ulEntry & 0xFFF)    /* even */
+                                    : (ulEntry >> 4);      /* odd */
+    ulSector = 33 + (ulCluster - 2);              /* where to read the data */
+    ulCluster = ulNext;
+}
+\end{ccode}
+With \textbf{FAT16} and \textbf{FAT32} it is easier: offset $n \cdot 2$ or $n \cdot 4$, no half bytes. In FAT16 the end is \cc{0xFFF8} or more, and the bad cluster \cc{0xFFF7}.
+\begin{rulebox}[Damaged chains (\cc{file-systems.md}, ex 6)]
+Compare the chain with $\ceil{\text{size} / \text{cluster}}$. A \textbf{0} in the middle of the chain: truncated file, and that cluster may be given to others. A \textbf{repeated} cluster: loop, the read never ends. An \cc{FF7}: unreadable data.
+\end{rulebox}
+
+\section{The Unix inode}
+\srcnote{week 11 notes, ``The Unix inode'' -- ``How Unix finds /docs/notes.txt''; \texttt{file-systems.md}, ex 10}
+
+Every file or directory has a numbered \textbf{inode}, with \textbf{all the metadata except the name}: mode and permissions, owner, \textbf{link count}, size, dates and \textbf{15 pointers} to blocks: 12 \textbf{direct}, 1 \textbf{single}, 1 \textbf{double} and 1 \textbf{triple indirect}.
+\compactfig[1]{w11-inode.png}{With 1 KB blocks and 4-byte pointers an index block contains $k = 256$ pointers.}
+\textbf{Why like this?} Almost all files are \textbf{small}: the first 12 blocks are reached at once, without index blocks. Large files add one level at a time, only when needed.
+
+\textbf{The directory} contains only pairs \textbf{(name, inode number)}. Two names can lead to the same inode (this is why it counts the links). In FAT instead the directory entry holds name, size and first cluster, and there are no inodes.
+\compactfig[1]{w11-path-lookup.png}{Opening \cc{/docs/notes.txt}: inode of the root, its data, inode of \cc{docs}, its data, inode of the file, data of the file.}
+\textbf{Counting the accesses} without a cache, with every directory in one block: 1 for the inode of the root, then \textbf{2 for each component} (the block of the directory and the inode found), plus 1 to read the first block of the file. For \cc{/home/ana/os/a.c}: $1 + 4 \cdot 2 = 9$ to get to the inode, 10 for the first block.
+
+\section{Inode calculations}
+\srcnote{week 11 notes, ``How much data can an inode address?'' -- ``Try it on paper: inodes''; week 11 self-assessment, 4, 5; \texttt{file-systems.md}, ex 7--9, 12}
+
+With blocks of $B$ bytes and pointers of $p$ bytes, an index block contains $k = B/p$ pointers.
+\begin{rulebox}[Calculation 1: maximum size of a file]
+\[ \text{max} = (12 + k + k^2 + k^3) \cdot B \]
+Index blocks are \textbf{not} counted: they contain pointers, not data. $B$ = 1~KB, $p$ = 4: $k = 256$, 16\,843\,020 blocks, just over \textbf{16~GB}. $B$ = 4~KB: $k = 1\,024$, just over \textbf{4~TB}. The triple branch dominates.
+\end{rulebox}
+\begin{rulebox}[Calculation 2: blocks used by a file, index blocks \textbf{included}]
+\begin{enumerate}
+\item Data blocks $= \ceil{\text{size}/B}$.
+\item Subtract 12 (direct: 0 index blocks).
+\item Subtract up to $k$ (single: \textbf{1} index block).
+\item What is left, $r$, goes in the double: $\ceil{r/k}$ index blocks \textbf{plus 1} at the upper level.
+\item Total = data + index blocks. The inode is not counted: it is in the inode table.
+\end{enumerate}
+\end{rulebox}
+\begin{center}\small
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{file} & $k$ & \textbf{data} & \textbf{single} & \textbf{left for the double} & \textbf{index} & \textbf{total} \\
+\midrule
+300 KB, $B$ = 1 KB & 256 & 300 & 256 & $32 \to 1 + 1$ & 3 & \textbf{303} \\
+700 KB, $B$ = 1 KB & 256 & 700 & 256 & $432 \to 2 + 1$ & 4 & \textbf{704} \\
+2 MB, $B$ = 2 KB & 512 & 1\,024 & 512 & $500 \to 1 + 1$ & 3 & \textbf{1\,027} \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{rulebox}[Calculation 3: accesses to read byte $x$]
+Block $b = \lfloor x / B \rfloor$. With the inode in memory: $b < 12$: \textbf{1} access. $b < 12 + k$: \textbf{2}. $b < 12 + k + k^2$: \textbf{3}. Beyond: \textbf{4}. One more if the inode is not in memory. With $B$ = 1~KB: byte 9\,000 = block 8, 1 access; byte 100\,000 = block 97, 2 accesses; byte 5\,000\,000 = block 4\,882, 3 accesses.
+\end{rulebox}
+
+\section{Free space}
+\srcnote{week 11 notes, ``Free space: the bitmap'' -- ``Three ways to track free space''; week 11 self-assessment, 6; \texttt{file-systems.md}, ex 13--16}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+\textbf{method} & \textbf{what is stored} & \textbf{pros and cons} \\
+\midrule
+bitmap & 1 bit per block (1 = used) & runs of free blocks are easy to see; fixed size \\
+free list & every free block points to the next one & the first one is immediate; to count them you must walk it \\
+FAT & nothing new: entry = 0 & no extra structure; you must search the table \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\compactfig[1]{w11-bitmap.png}{Block 0 = bit 0, the least significant, written on the \textbf{right}. The first free block is number 3.}
+\begin{rulebox}[Size of a bitmap]
+Blocks = disk / $B$. Bytes = blocks / 8. Blocks of the bitmap = bytes / $B$, rounded up. Use powers of 2. 1~TB with 4~KB blocks: $2^{40}/2^{12} = 2^{28}$ bits $= 2^{25}$ bytes = \textbf{32~MB} = 8\,192 blocks.
+\end{rulebox}
+\textbf{Finding the bit of block $n$}: byte $\lfloor n/8 \rfloor$, bit $n \bmod 8$. A 64~GB card with 4~KB blocks has a 2~MB bitmap: it does not fit in the 256~KB of RAM of a microcontroller, so it is read one piece at a time.
+\begin{pitfallbox}
+In class it was said that Linux uses a linked list of the free blocks. The ext2/3/4 family uses \textbf{bitmaps}; the free list belonged to the original Unix file system (remark in the notes).
+\end{pitfallbox}
+
+\section{FreeRTOS+FAT}
+\srcnote{week 11 notes, Unit 2; prof's lecture-notes week 11, Unit 2; week 11 self-assessment, 7--9}
+
+\compactfig[0.95]{w11-layers.png}{The layers. The library knows FAT but not the hardware; the driver knows the hardware but not FAT.}
+\begin{itemize}
+\item \textbf{The disk}: a 1.44~MB floppy image made with \cc{mtools} (\cc{make image}), which QEMU copies into the PSRAM at \cc{0x21000000}. Sector $n$ = \cc{0x21000000} $+\ n \cdot 512$. When QEMU closes, the writes are lost; \cc{make save} copies them to \cc{build/out.img}.
+\item \textbf{The media driver}: only two functions, \textbf{read sectors} and \textbf{write sectors}. Here they are a \cc{memcpy}; to move to a real SD card you change only these.
+\item \textbf{Mount}: the library reads the boot sector, checks that it is FAT and saves the fields. After that, files are opened by name.
+\item \textbf{It is a library}, not part of the kernel: it runs \textbf{in your task and on its stack} (2\,048 words are needed).
+\end{itemize}
+\begin{ccode}
+FF_FindData_t xFind;
+memset(&xFind, 0, sizeof(xFind));                   /* first: all zero */
+for (r = ff_findfirst("/DOCS", &xFind); r == 0; r = ff_findnext(&xFind))
+    console_print("%s %lu\n", xFind.pcFileName, xFind.ulFileSize);
+
+FF_FILE *f = ff_fopen("/LOG.TXT", "w");      /* "r" reads; NULL if it fails */
+ff_fwrite(cLine, 1, iLength, f);                    /* returns how many bytes */
+ff_fclose(f);                                       /* data and size */
+FF_FlushCache(pxDisk->pxIOManager);                 /* flush the cache */
+\end{ccode}
+\begin{pitfallbox}
+\begin{itemize}
+\item \cc{ff\_findfirst} and \cc{ff\_findnext} return \textbf{0 when they find} something (in class the opposite was said).
+\item With \cc{ff\_fread} you add the \cc{'\textbackslash 0'} yourself: read at most \cc{sizeof(buf) - 1} bytes.
+\item Without a close or a flush the latest version of a sector may be \textbf{only in the cache}: a power cut loses it.
+\end{itemize}
+\end{pitfallbox}
+\textbf{Two tasks that write to the same disk} share the FAT and the directory: without locks they can take the \textbf{same free cluster}, or overwrite each other's directory entry. The library already has its own locks (a \textbf{recursive} mutex per disk, which the same task can take again, and a lock for FAT and directory). Consequence: tasks that use files \textbf{are not independent}, and the blocking must be counted in the schedulability analysis (week 9).
+
+\section{Flash memory}
+\srcnote{week 11 notes, ``Flash memory: three operations'' -- ``FAT on raw flash: hot spots''; week 11 self-assessment, 10}
+
+\begin{rulebox}[The three operations]
+\begin{itemize}
+\item \textbf{Read}: as many times as you want.
+\item \textbf{Program}: takes bits from \textbf{1 to 0}, never the opposite. In NAND you program one \textbf{page} (2--4~KB).
+\item \textbf{Erase}: sets everything back to 1, but only on a whole \textbf{erase block} (64--256 pages). It is slow and \textbf{wears out} the cells.
+\end{itemize}
+You can program $a \to b$ without an erase only if \cc{(a \& b) == b}. \cc{1011 0110} $\to$ \cc{1001 0010} yes; $\to$ \cc{1001 1010} no, because one bit goes up.
+\end{rulebox}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{NOR} & \textbf{NAND} \\
+\midrule
+read & any byte: code can run directly from it & one page at a time \\
+program & from 1 to 256 bytes & one page, in order, once per erase \\
+erase & blocks from 4 to 128 KB, slow ($\approx 50$ ms or more) & block of 64--256 pages, $\approx 2$ ms \\
+size & up to hundreds of MB & up to TBs \\
+bad blocks & no, when new & yes, from the factory and with use \\
+use & firmware, settings & SD, eMMC, USB, SSD \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{Endurance} (erases per block): NOR and SLC (1 bit per cell) about 100\,000; MLC (2 bits) 3\,000--10\,000; TLC (3 bits) 1\,000--3\,000. More bits per cell: cheaper, but it lasts less. \textbf{ECC}: extra bits in the spare area that correct a few errors. \textbf{Retention}: about 10 years.
+
+\textbf{Why FAT is not suitable for raw flash}:
+\begin{itemize}
+\item \textbf{Updating in place is expensive}: to change 512 bytes you read the block into RAM, change it, erase it and program it all again. With 128~KB blocks it is \textbf{256 times} the data. A power cut after the erase loses the whole block.
+\item \textbf{Hot spots}: every append rewrites the directory entry and the two FATs, always \textbf{at the same address}. Those blocks die when the rest is still new.
+\end{itemize}
+
+\section{FTL, garbage collection, write amplification}
+\srcnote{week 11 notes, ``The flash translation layer (FTL)'' -- ``Managed flash: the FTL is inside''; week 11 self-assessment, 11; \texttt{file-systems.md}, ex 18, 19}
+
+A \textbf{flash translation layer} shows the file system a normal disk. It keeps a \textbf{map} from logical sector $\to$ physical page; every write goes to the \textbf{next free page} (out-of-place) and the old page becomes \textbf{stale}.
+\compactfig[1]{w11-ftl-map.png}{Three writes of the same logical sector end up in three different pages. Only the map is updated.}
+\textbf{Garbage collection}, when the free pages run out: (1) choose the \textbf{victim}, the block with the fewest valid pages; (2) \textbf{copy} the valid ones elsewhere; (3) \textbf{erase}.
+\compactfig[1]{w11-gc.png}{The victim has 3 valid pages out of 8: 3 pages are copied and 5 are gained.}
+\begin{rulebox}[Write amplification]
+\[ WA = \frac{\text{bytes programmed on the flash}}{\text{bytes written by the file system}} = \frac{P}{P - V} \]
+$P$ = pages per block, $V$ = valid pages in the victim. $P = 64$, $V = 48$: $WA = 64/16 = \mathbf{4}$. Always $\ge 1$. It goes down with \textbf{over-provisioning}: more spare blocks, emptier victims.
+\end{rulebox}
+\textbf{Wear levelling}: spreading the erases over all the blocks.
+\begin{itemize}
+\item \textbf{Dynamic}: uses the \textbf{free} block with the fewest erases. Blocks with cold data (never rewritten) do not take part.
+\item \textbf{Static}: every now and then it moves the \textbf{cold data} too. It costs a few more copies, but all the blocks work.
+\end{itemize}
+\textbf{Managed flash} (SD, eMMC, USB, SSD): the controller already has FTL, ECC and bad-block handling, so \textbf{FAT is fine}. \textbf{Raw flash} (a NOR chip on the board): the \textbf{file system} must take care of it.
+
+\section{How long a flash lasts}
+\srcnote{week 11 notes, ``How to read the lifetime formula'', ``Example: a logger on NOR flash''; week 11 self-assessment, 12; \texttt{file-systems.md}, ex 17}
+
+\begin{rulebox}[Lifetime = erases available / erases per second]
+\[ \textbf{with } \text{wear levelling: } \frac{E \cdot N}{\text{rate} \cdot WA / \text{block}} \qquad \textbf{without: } \frac{E}{\text{erases/s of the hot block}} \]
+$E$ = endurance, $N$ = flash / block. One year = 31\,536\,000~s.
+\end{rulebox}
+\textbf{Example}: 64 bytes per second on an 8~MB NOR, 4~KB blocks, $E = 100\,000$.
+\begin{itemize}
+\item \textbf{FAT in place}: the directory is erased once per second. $100\,000$~s = \textbf{27.8 hours}.
+\item \textbf{Out-of-place with $WA = 2$}: $N = 2\,048$, erases available $204\,800\,000$. 128 bytes per second are programmed, that is, one block every $4\,096 / 128 = 32$~s. $204\,800\,000 \cdot 32 = 6\,553\,600\,000$~s = \textbf{208 years}.
+\end{itemize}
+The trick: compute \textbf{every how many seconds} a block fills up, and multiply by the erases available.
+
+\section{Log-structured file systems}
+\srcnote{week 11 notes, ``Log-structured file systems: never overwrite'' -- ``Cleaning, and why a log suits flash''}
+
+A \textbf{log-structured file system} writes \textbf{everything}, data and inodes, at the \textbf{head of the log}. It never overwrites: the old copies become stale.
+\compactfig[1]{w11-log.png}{Changing A writes the new data and a new inode. The cleaner copies the live blocks and erases the segment.}
+\begin{itemize}
+\item \textbf{Where is the newest inode?} The \textbf{inode map} (number $\to$ address) says it, and it is written in the log too. A \textbf{checkpoint} in a \textbf{fixed} place points to the pieces of the map and to the head of the log. To open a file: checkpoint $\to$ inode map $\to$ inode $\to$ data.
+\item \textbf{Two checkpoints} written in turn with a time stamp: if a crash damages one, the other is left.
+\item \textbf{The cleaner} is the garbage collection of the log: it copies the live blocks and erases the segment. Same cost: write amplification.
+\item \textbf{Why it suits flash}: it programs only pages already erased, in order, and it spreads the wear by itself.
+\end{itemize}
+
+\section{Crash consistency}
+\srcnote{week 11 notes, ``Crash consistency: what one append writes'' -- ``Copy-on-write: no journal needed''; week 11 self-assessment, 13; \texttt{file-systems.md}, ex 20}
+
+Adding a block to a file takes \textbf{three writes}: \textbf{D} (data), \textbf{I} (inode: pointer and size), \textbf{B} (bitmap). They are not atomic: a crash can leave any subset of them on the disk.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L l@{}}
+\toprule
+\textbf{written} & \textbf{what you find} & \textbf{problem} \\
+\midrule
+D & data that nobody points to & none, append lost \\
+B, or B + D & block used but nobody's & space leak \\
+I + B & consistent metadata, block with old bytes & garbage in the file \\
+I + D & inode points to a block that looks free & \textbf{inconsistent} \\
+I & as above, and the data are old too & \textbf{inconsistent} and garbage \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{The method}: ask yourself (1) does the inode point to the block? (2) does the bitmap mark it as used? If the answers differ there is a problem. If I is there and B is not, it is serious, because the block can be given to a \textbf{second file}.
+
+\subsection*{Journaling}
+First you write in a reserved area \textbf{what you are about to do}, then you do it.
+\compactfig[1]{w11-journal.png}{Metadata journaling. \cc{TxE} is the commit record: it fits in one sector, so it is written completely or not at all.}
+\begin{rulebox}[Recovery]
+Transaction \textbf{with} a commit record (\cc{TxE}): \textbf{replay}, that is, I and B are written again in their place. \textbf{Without}: it is ignored, and the file is as before. A repeated replay is harmless: same blocks, same places. The file system is always \textbf{consistent}; at most you lose the last operation.
+\end{rulebox}
+\textbf{Metadata journaling}: only I and B go in the journal; D is written in its place \textbf{before the commit}. It is cheap. \textbf{Full journaling}: D goes in the journal too; it also protects the contents, but every piece of data is written twice.
+
+\subsection*{Copy-on-write}
+\compactfig[1]{w11-cow.png}{New copies are written from the data up to the root, then a single record is changed.}
+A block is never changed in place: copies are written elsewhere (data, inode, up to the root) and then \textbf{one small record} says which root is the current one. Before the change the old tree is valid, after it the new one: \textbf{no replay}. Cost: one copy per level. It is the method of \textbf{littlefs}, which keeps the record in a \textbf{pair} of blocks written in turn, with a checksum.
+
+\section{Choosing the file system}
+\srcnote{week 11 notes, ``File systems for embedded devices'', ``How to choose a file system''; week 11 self-assessment, 14}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L L@{}}
+\toprule
+& \textbf{FAT} & \textbf{littlefs} & \textbf{SPIFFS} \\
+\midrule
+where & managed: SD, eMMC, USB & raw NOR, small raw NAND & raw SPI NOR \\
+wear levelling & done by the card & yes, dynamic & yes, dynamic \\
+power cut & \textbf{not safe} & \textbf{safe}: copy-on-write & not completely \\
+directories & yes & yes & no \\
+a PC can read it & yes & no & no \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{rulebox}[Four questions, in order]
+\begin{enumerate}
+\item Is the flash \textbf{managed}? Yes: FAT is fine. No: wear levelling is needed, so \textbf{littlefs}.
+\item Must a \textbf{PC} read it? Yes: \textbf{FAT} (exFAT above 32~GB).
+\item Can the \textbf{power} fail during a write? Yes: littlefs, or FAT with care (short writes, close or flush after every record).
+\item Little \textbf{RAM}? littlefs, with a few fixed buffers.
+\end{enumerate}
+\end{rulebox}
+
+\section{True or false}
+\begin{truefalse}
+1 & A 1-byte file takes 1 byte on the disk. & \textbf{False}: a whole cluster. \\
+2 & The first cluster of the data area is number 0. & \textbf{False}: number 2. \\
+3 & Entry $n$ of the FAT contains the data of cluster $n$. & \textbf{False}: the number of the next cluster. \\
+4 & Contiguous allocation has no external fragmentation. & \textbf{False}: it is the only one of the four that has it. \\
+5 & Entry 7 of a FAT12 starts at byte 10. & \textbf{True}: $\lfloor 10.5 \rfloor$, high digits. \\
+6 & The inode contains the name of the file. & \textbf{False}: it is in the directory. \\
+7 & The maximum size counts the index blocks. & \textbf{False}: only the data. \\
+8 & A file of 12 blocks uses no index blocks. & \textbf{True}. \\
+9 & A program can take a bit from 0 to 1. & \textbf{False}: only an erase can. \\
+10 & FAT on an SD card always wears out the same blocks. & \textbf{False}: there is an FTL in the card. \\
+11 & The more valid pages in the victim, the lower the WA. & \textbf{False}: the higher. \\
+12 & Dynamic wear levelling moves the cold data. & \textbf{False}: the static one does. \\
+13 & Journaling prevents data loss. & \textbf{False}: it guarantees consistency. \\
+14 & A transaction without \cc{TxE} is completed at boot. & \textbf{False}: it is ignored. \\
+15 & Copy-on-write needs a replay. & \textbf{False}: the root record decides. \\
+16 & Two tasks that use \cc{ff\_fwrite} are independent. & \textbf{False}: they share the locks of the disk. \\
+\end{truefalse}
+
+\section{Open questions}
+\qa{1. Compare contiguous, linked, FAT and indexed allocation.}{Contiguous gives direct access by arithmetic, but it has external fragmentation and files are hard to grow. Linked uses any free block, but random access is slow and one broken pointer loses the rest. FAT keeps the links in one table, cached in RAM: faster, but the table is critical. Indexed keeps an array of block numbers for each file: fast random access, at the cost of index blocks.}
+\qa{2. How do you find the first sector of a file on a FAT disk?}{From the boot sector, compute the first data sector: reserved sectors, plus the FATs, plus the root directory. The directory entry gives the first cluster \(n\). Its first sector is the data start plus \((n-2)\) times the sectors per cluster.}
+\qa{3. What does an inode contain, and why does it have indirect pointers?}{All the metadata of a file except its name: mode, owner, link count, size, times and 15 block pointers. Small files use only the 12 direct pointers, with no extra reads. Larger files add single, double and triple indirect blocks only when they need them.}
+\qa{4. Why can FAT not be used directly on raw flash?}{FAT rewrites the directory and the FAT sectors in place. On raw flash each rewrite needs the erase of a whole block, which is slow and unsafe at a power cut, and those blocks are always the same, so they wear out long before the others.}
+\qa{5. What does a flash translation layer do?}{It maps logical sectors to physical pages, writes every update to a new erased page, reclaims stale pages with garbage collection, and spreads the erases with wear levelling. The file system sees a normal disk.}
+\qa{6. What is write amplification?}{The bytes programmed on the flash divided by the bytes written by the file system. Garbage collection copies valid pages, so with \(P\) pages per block and \(V\) valid pages in the victim it is \(P/(P-V)\). More over-provisioning lowers it.}
+\qa{7. How does journaling keep a file system consistent?}{The file system writes the new metadata and then a commit record to a journal before it changes the final places. After a crash, committed transactions are replayed and incomplete ones are ignored, so an update happens completely or not at all.}
+\qa{8. How does copy-on-write survive a power cut?}{Changed blocks are written to free places, up to a new root. Then one small record is switched to the new root. Before the switch the old tree is still valid; after it, the new one is complete.}
+\qa{9. Dynamic or static wear levelling?}{Dynamic levelling chooses the free block with the fewest erases, but blocks with cold data never take part. Static levelling also moves cold data from time to time, so all blocks share the wear, at the cost of some extra copies.}
+
+\section{Exercises}
+1~KB = 1\,024 bytes, 4-byte pointers, inode with 12 direct, single, double and triple, unless stated otherwise.
+
+\exer{1. FAT12 chains}{\dimmed{added by me}, checked with a script}
+\cc{f0 ff ff 05 60 00 ff ff ff 07 40 00 00 f0 ff}. File X from cluster 3 (1\,800 bytes), file Y from cluster 2, 512-byte clusters. (a) The two chains. (b) Which clusters between 2 and 9 are free? (c) Is X consistent?
+
+\exer{2. Writing a FAT12}{\texttt{file-systems.md}, ex 2}
+512-byte clusters, media byte \cc{F0}. \cc{B.BIN} (1\,024 bytes) starts at cluster 5; then \cc{D.BIN} (2\,560 bytes) takes the first free clusters: 2, 3, 4, 7, 8\dots{} The chains and the first 15 bytes of the FAT.
+
+\exer{3. FAT16}{\texttt{file-systems.md}, ex 3}
+2~KB clusters. Entries: 3 = \cc{0004}, 4 = \cc{0008}, 5 = \cc{FFFF}, 6 = 0, 7 = \cc{000B}, 8 = \cc{0005}, 9 = 0, 10 = 0, 11 = \cc{FFFF}. A starts at 3, B at 7. (a) The chains. (b) Minimum and maximum size of A. (c) B is 3\,500 bytes: is it consistent?
+
+\exer{4. From cluster to sector}{\dimmed{added by me}}
+512 bytes per sector, 8 sectors per cluster, 4 reserved, 2 FATs of 64 sectors, 512 root entries. (a) Where do the data start? (b) First sector of cluster 20. (c) In which cluster is sector 1\,000?
+
+\exer{5. Blocks of a file}{(a) \texttt{file-systems.md}, ex 12; (b) \dimmed{added by me}}
+4~KB blocks: data blocks and index blocks for a file of (a) 100~MB, (b) 20~MB.
+
+\exer{6. Maximum size}{week 11 self-assessment, 5}
+512-byte blocks. (a) Maximum size. (b) The largest file that does not use the double indirect.
+
+\exer{7. Reading a byte}{\texttt{file-systems.md}, ex 9; the third one \dimmed{added by me}}
+1~KB blocks, inode in memory. Accesses for bytes 9\,000, 100\,000 and 70\,000\,000.
+
+\exer{8. Bitmap}{\texttt{file-systems.md}, ex 15; (c) ex 13}
+Bitmap \cc{E3 0F 3C 80}, 32 blocks, bit 0 = block 0. (a) The runs of free blocks. (b) First fit of 5 blocks: where it starts, and the new bytes. (c) Size of the bitmap of a 512~GB disk with 4~KB blocks.
+
+\exer{9. Program without erase}{\dimmed{added by me}}
+A page contains \cc{0xD6}. Can it be programmed to \cc{0x52}? To \cc{0xD8}? To \cc{0x00}?
+
+\exer{10. Write amplification}{week 11 self-assessment, 11}
+Blocks of 256 pages, victim with 192 valid ones. (a) $WA$. (b) The file system writes 2~GB: how much does the flash program? (c) With a victim that has 128 valid ones?
+
+\exer{11. Lifetime}{week 11 self-assessment, 12}
+2~KB per second on a 16~MB NOR, 64~KB blocks, $E = 100\,000$. (a) Wear levelling, $WA = 3$. (b) Without it, with the metadata block erased every 10~s.
+
+\exer{12. Crash}{week 11 self-assessment, 13}
+Metadata journaling (0: D; 1: TxB, I, B; 2: TxE; 3: checkpoint; 4: free). What do you find after the recovery if the crash is (a) after step 0, (b) after step 2, (c) in step 3, after B but before I? (d) Without a journal, with only B written?
+
+\exer{13. Which file system?}{week 11 self-assessment, 14}
+(a) Smart lock: 8~MB raw NOR, 64~KB of RAM, no PC, a battery that can die. (b) Dash cam: SD card read by a PC, the power can fail.
+
+\subsection*{Solutions}
+\soln{1}{Entries: 2 = \cc{005}, 3 = \cc{006}, 4 = \cc{FFF}, 5 = \cc{FFF}, 6 = \cc{007}, 7 = \cc{004}, 8 = \cc{000}, 9 = \cc{FFF}. (a) X: \textbf{3 $\to$ 6 $\to$ 7 $\to$ 4}; Y: \textbf{2 $\to$ 5}. (b) Only \textbf{8}; 9 is the last cluster of another file. (c) Yes: $\ceil{1\,800/512} = 4$. A chain can also go \textbf{back} (from 7 to 4).}
+\soln{2}{B: 5 $\to$ 6. D, $2\,560/512 = 5$ clusters: 2 $\to$ 3 $\to$ 4 $\to$ 7 $\to$ 8. Entries 2--9: 3, 4, 7, 6, \cc{FFF}, 8, \cc{FFF}, 0. Bytes: \cc{f0 ff ff 03 40 00 07 60 00 ff 8f 00 ff 0f 00}. For each pair: low byte of the even one; [low digit of the odd one][high digit of the even one]; high byte of the odd one.}
+\soln{3}{(a) A: 3 $\to$ 4 $\to$ 8 $\to$ 5; B: 7 $\to$ 11. (b) With 4 clusters: from $3 \cdot 2\,048 + 1 = \mathbf{6\,145}$ to $\mathbf{8\,192}$ bytes. (c) $\ceil{3\,500/2\,048} = 2$: yes. Free: 6, 9, 10.}
+\soln{4}{(a) Root: $512 \cdot 32/512 = 32$ sectors. Data: $4 + 128 + 32 = \mathbf{164}$. (b) $164 + 18 \cdot 8 = \mathbf{308}$. (c) $\lfloor 836/8 \rfloor + 2 = 104 + 2 = \mathbf{106}$ (sectors 996--1\,003).}
+\soln{5}{$k = 1\,024$. (a) 25\,600 of data; $25\,600 - 12 - 1\,024 = 24\,564$ in the double: $\ceil{23.99} = 24$, plus 1; with the single \textbf{26} index blocks, total 25\,626. (b) 5\,120 of data; 4\,084 left: $\ceil{3.99} = 4$, plus 1, plus the single: \textbf{6}, total 5\,126.}
+\soln{6}{$k = 128$. (a) $12 + 128 + 16\,384 + 2\,097\,152 = 2\,113\,676$ blocks, 1\,082\,202\,112 bytes, about \textbf{1~GB}. (b) $140 \cdot 512 = 71\,680$ bytes = \textbf{70~KB}.}
+\soln{7}{Block 8, direct: \textbf{1}. Block 97, single: \textbf{2}. $70\,000\,000/1\,024 = 68\,359$: the double gets to block 65\,803, so triple: \textbf{4}.}
+\soln{8}{(a) 2--4, 12--17, 22--30 (18 free). (b) From block \textbf{12}: \cc{E3 FF 3D 80}. (c) $2^{39}/2^{12} = 2^{27}$ bits $= 2^{24}$ bytes = \textbf{16~MB}.}
+\soln{9}{\cc{D6} = \cc{1101 0110}. \cc{52} = \cc{0101 0010}: \textbf{yes}, only bits that go down. \cc{D8} = \cc{1101 1000}: \textbf{no}, bit 3 goes up. \cc{00}: \textbf{yes}, always possible.}
+\soln{10}{(a) $256/64 = \mathbf{4}$. (b) \textbf{8~GB}. (c) $256/128 = \mathbf{2}$.}
+\soln{11}{(a) $N = 256$, erases available $25\,600\,000$. 6~KB per second: one block every $64/6 = 10.67$~s. $25\,600\,000 \cdot 10.67 = 273\,066\,667$~s = \textbf{8.7 years}. (b) $100\,000 \cdot 10 = 1\,000\,000$~s = \textbf{11.6 days}.}
+\soln{12}{(a) File as before, append lost, nothing damaged. (b) and (c) Replay: complete append. (d) Space leak: block used and nobody's, until an fsck.}
+\soln{13}{(a) \textbf{littlefs}: raw, power cut, little RAM. (b) \textbf{FAT}: managed and read by a PC; for the power, short writes and a close after every file.}
+
+\begin{reviewsheet}
+\fsec{FAT}
+data area & reserved + FATs $\times$ sectors per FAT + $\lceil \text{root entries} \cdot 32 / 512 \rceil$ \\
+cluster $n$ & data area + $(n-2)$ $\times$ sectors per cluster \\
+FAT12 entry & offset $\lfloor 3n/2 \rfloor$, swap the 2 bytes; even: 3 low digits, odd: 3 high ones \\
+values & \cc{000} free, \cc{FF7} bad, \cc{FF8}--\cc{FFF} end \\
+clusters and slack & $\lceil \text{size}/\text{cluster} \rceil$; slack = space taken $-$ size \\
+\fseg{Inode ($k = B/p$)}
+maximum & $(12 + k + k^2 + k^3) \cdot B$, without index blocks \\
+blocks used & data + 1 (single) + $\lceil r/k \rceil$ + 1 (double) \\
+accesses to byte $x$ & block $\lfloor x/B \rfloor$: direct 1, single 2, double 3, triple 4 \\
+path & 1 + 2 per component \\
+bitmap & disk / $B$ / 8 bytes. Bit of $n$: byte $\lfloor n/8 \rfloor$, bit $n \bmod 8$ \\
+\fseg{Flash}
+program, erase & program $1 \to 0$ on one page; erase $\to 1$ on a whole block \\
+$WA$ & $P / (P - V)$ \\
+lifetime & $E \cdot N$ / erases per second; without wear levelling $E$ / erases of the hot block \\
+wear levelling & dynamic: free blocks only. Static: moves the cold data too \\
+\fseg{Crash (D, I, B)}
+B without I & space leak \\
+I without B & \textbf{inconsistent}: block given to two files \\
+journaling & with \cc{TxE} replay, without \cc{TxE} ignore \\
+copy-on-write & new copies, then one record: no replay (littlefs) \\
+choice & managed or PC: FAT. Raw or power cut: littlefs \\
+\end{reviewsheet}
+\end{compact}

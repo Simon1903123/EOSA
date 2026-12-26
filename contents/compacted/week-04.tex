@@ -1,0 +1,491 @@
+\begin{compact}{4}
+\chapter{Memory management and protection}
+
+The question of the week: \textbf{who may touch which memory?} First the general ideas (allocation, paging, virtual memory), then what a microcontroller does: a fixed partition for each task and the MPU that enforces it.
+
+\section{Why an operating system manages memory}
+\srcnote{week 4 notes, Unit 1; prof's lecture-notes week 4, Unit 1; week 4 self-assessment, 1--2}
+
+Four jobs:
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+\textbf{placement} & decide where the code, data and stack of each program go, without overlaps \\
+\textbf{sharing} & use the same memory together when needed (a library, a buffer) \\
+\textbf{protection} & stop a program from touching memory that is not its own, by mistake or on purpose \\
+\textbf{more programs than memory} & keep in RAM only what is needed now, the rest elsewhere \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection*{Static or dynamic allocation}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{static} & \textbf{dynamic} \\
+\midrule
+when & addresses and sizes fixed at \textbf{link time} & at \textbf{run time}, from a heap (\cc{malloc}, \cc{free}) \\
+pros & predictable, everything is visible in the map & flexible \\
+cons & cannot change & can \textbf{fail} at run time, \textbf{variable} time, \textbf{fragments} \\
+in the course & \textbf{yes} & no \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{External fragmentation}: the total free memory is enough, but it is split into holes that are too small. Example with 8 blocks: allocate A (2), B (3), C (2), then free A and C.
+\begin{center}
+\begin{tikzpicture}[x=1.1cm, y=0.7cm, font=\footnotesize]
+\foreach \i/\t/\c in {0/{},1/{},2/B/orange!30,3/B/orange!30,4/B/orange!30,5/{},6/{},7/{}} {\ifx\c\t\def\c{white}\fi \draw (\i,0) rectangle (\i+1,1);}
+\foreach \i in {2,3,4} {\fill[orange!30] (\i,0) rectangle (\i+1,1); \draw (\i,0) rectangle (\i+1,1); \node at (\i+0.5,0.5) {B};}
+\draw[decorate, decoration={brace, mirror}] (0,-0.1) -- node[below=3pt] {hole of 2} (2,-0.1);
+\draw[decorate, decoration={brace, mirror}] (5,-0.1) -- node[below=3pt] {hole of 3} (8,-0.1);
+\end{tikzpicture}
+\end{center}
+There are 5 free blocks. A request for 3 succeeds, one for \textbf{4 fails}: the largest hole is 3.
+
+\subsection*{The range of solutions}
+Two questions: is the address changed (\textbf{translation})? Does the hardware block forbidden accesses (\textbf{protection})?
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l c c L@{}}
+\toprule
+& \textbf{translation} & \textbf{protection} & \\
+\midrule
+flat & no & no & everyone sees all the RAM (starting code) \\
+static partitions & no & no & one slice of RAM per task, decided by the linker (Unit 2) \\
+\textbf{MPU} & no & \textbf{yes} & the hardware checks every access against a few regions (Unit 3) \\
+paging with an MMU & \textbf{yes} & \textbf{yes} & every address goes through a table \\
+virtual memory & yes & yes & paging plus a disk: more memory than the RAM \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Paging and the MMU}
+\srcnote{week 4 notes, ``Paging: Pages, Frames and the MMU''; week 4 self-assessment, 3}
+
+A program uses \textbf{virtual addresses} (VA), the memory sees \textbf{physical addresses} (PA).
+\begin{itemize}
+\item The virtual space is divided into \textbf{pages} (usually 4 KiB), physical memory into \textbf{frames} of the same size. A page can be in any frame.
+\item The \textbf{page table}, one per process, says in which frame each page is. Each entry has a \textbf{valid} bit and the permissions (read, write, execute, user/kernel).
+\item The \textbf{MMU} is the hardware that translates \textbf{every} access and checks the permissions.
+\end{itemize}
+Only the \textbf{page number} is translated; the \textbf{offset} is copied. With 4 KiB pages the offset is 12 bits ($2^{12} = 4096$).
+
+\subsection*{Two-level table}
+A flat table for 32 bits would have $2^{20}$ entries of 4 bytes: \textbf{4 MiB per process}, almost all empty. With two levels a \textbf{page directory} points to second-level tables that exist \textbf{only where memory is used}. The \textbf{PTBR} register holds the address of the directory.
+
+\begin{rulebox}[Translating a VA by hand: 10 + 10 + 12 bits]
+Data: VA = \cc{0x00C05A24}, PTBR = \cc{0x00010000}.
+\begin{enumerate}
+\item \textbf{Split it}: \cc{0000000011 | 0000000101 | 101000100100}, that is, dir = 3, tbl = 5, offset = \cc{0xA24}. The offset is always the \textbf{last three hex digits}.
+\item \textbf{Directory entry}: PTBR + 3 $\times$ 4 = \cc{0x0001000C}. It contains \cc{0x00030000}, the second-level table.
+\item \textbf{Table entry}: \cc{0x00030000} + 5 $\times$ 4 = \cc{0x00030014}. It contains the frame \cc{0x000B7000}, valid.
+\item \textbf{PA = frame + offset} = \cc{0x000B7A24}.
+\end{enumerate}
+\end{rulebox}
+Shortcut: page number = VA without the last three hex digits = \cc{0x00C05} = 3077; dir = $3077 / 1024 = 3$, tbl = $3077 \bmod 1024 = 5$.
+
+\section{TLB and effective access time}
+\srcnote{week 4 notes, ``The TLB and the Cost of Paging''; week 4 self-assessment, 4}
+
+The table walk costs \textbf{two more reads} for every access. The \textbf{TLB} (Translation Lookaside Buffer) is a small cache in the MMU with the recent translations. \textbf{Hit}: the frame is ready at once. \textbf{Miss}: walk the tables and save the result.
+
+\begin{rulebox}[EAT with a two-level table]
+$m$ = time of one access, $h$ = hit ratio. Hit: $m$. Miss: $3m$ (directory, table, access).
+\[ \text{EAT} = h\,m + (1-h)\,3m = m\,(3 - 2h) \qquad \text{slowdown} = 2(1-h) \]
+To stay below a slowdown $s$: $h \ge 1 - s/2$. With 4 levels a miss costs $5m$ and the slowdown is $4(1-h)$.
+\end{rulebox}
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+$m = 20$ ns, $h = 0.95$ & $0.95 \cdot 20 + 0.05 \cdot 60 = 22$ ns & +10\% \\
+$m = 10$ ns, $h = 0.99$ & $0.99 \cdot 10 + 0.01 \cdot 30 = 10.2$ ns & +2\% \\
+$m = 50$ ns, no TLB & $3 \cdot 50 = 150$ ns & 3 times slower \\
+$m = 50$ ns, $h = 0.98$, 4 levels & $0.98 \cdot 50 + 0.02 \cdot 250 = 54$ ns & +8\% \\
+maximum slowdown 2\% & $2(1-h) \le 0.02$ & $h \ge 0.99$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}
+\item $h$ is high thanks to \textbf{locality}: reading an array in order there is one miss per page. For 64 KiB of words: 16 misses out of 16\,384 accesses, $h \approx 0.999$.
+\item \textbf{TLB reach}: 64 entries of 4 KiB cover 256 KiB. A program that jumps at random over 1 GiB almost always misses. Larger pages increase the reach.
+\item When it changes a page table or the process, the operating system must \textbf{flush} the TLB, otherwise old translations would be used. Right after that accesses are slow: for real-time this is \textbf{jitter}.
+\end{itemize}
+
+\section{Page faults and virtual memory}
+\srcnote{week 4 notes, ``Page Faults and Virtual Memory''; week 4 self-assessment, 5}
+
+Entry not valid or permission violated: the MMU raises a \textbf{page fault}.
+\begin{enumerate}
+\item The MMU stops the access and raises the exception.
+\item The handler checks: address not of the program, or forbidden access $\to$ it \textbf{kills the process}.
+\item Legal address but page on disk $\to$ it reads the page into a free frame.
+\item It updates the entry and sets valid to 1.
+\item It \textbf{re-executes the instruction}: it never completed, so it must be repeated, not skipped.
+\end{enumerate}
+\textbf{Cost}: $\text{EAT} = (1-p)\,m + p \cdot t_{\text{service}}$. With $m = 200$ ns, 8 ms of service time and one fault every 1000 accesses you get about 8.2~$\mu$s: \textbf{40 times slower}. To lose at most 10\% you need $p \le 2.5 \cdot 10^{-6}$, one fault every 400\,000 accesses.
+
+\textbf{Virtual memory} = paging + disk. It gives two things: \textbf{isolation} (every process has its own table, and cannot even name another one's memory) and \textbf{more memory than the RAM}. The price is stalls of milliseconds at unpredictable moments: unacceptable for real-time.
+
+\section{MPU versus MMU}
+\srcnote{week 4 notes, ``MPU versus MMU''; week 4 self-assessment, 6--7}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{MPU} (Cortex-M) & \textbf{MMU} (Cortex-A) \\
+\midrule
+translates addresses & no: everyone sees physical addresses & yes \\
+checks permissions on every access & yes & yes \\
+structure & a few registers (8 regions) & page tables in RAM, walker, TLB \\
+time & \textbf{constant} & variable (TLB miss) \\
+if the access is forbidden & MemManage fault & page fault \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{Why a microcontroller has an MPU}: it costs less area and power, it is \textbf{deterministic}, there is no disk to move pages to, and with small, fixed programs a few regions are enough. You \textbf{give up translation}: the linker must place every task at its real address, and the regions have size and alignment rules.
+
+\section{The problem: three wrong programs}
+\srcnote{week 4 notes, ``The DEMO Switch'', ``A Rogue Task'', ``A Bad Pointer''}
+
+The kernel runs two tasks in sequence (A finishes, then B starts), unprivileged. Unprivileged mode blocks \textbf{some instructions and the system registers}, not ordinary loads and stores to RAM. The three demos of Task B show what each layer of protection stops:
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L l l l@{}}
+\toprule
+\cc{DEMO=} & \textbf{what B does} & \textbf{flat} & \textbf{partitions} & \textbf{MPU + check} \\
+\midrule
+\cc{rogue} & writes \cc{uptime\_ms}, a kernel variable & succeeds & succeeds & MemManage \cc{0x82} \\
+\cc{overflow} & recursion beyond the stack & corrupts & corrupts A & MemManage \cc{0x92} \\
+\cc{badptr} & passes a kernel address to \cc{sys\_write} & succeeds & succeeds & \cc{-1} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+A \textbf{correct} program prints the same things in all cases: what changes is what a wrong one can do. With \cc{rogue} the kernel clock jumps to 305\,419\,896 ms (\cc{0x12345678}): a bug in a task breaks the system, far from where it started.
+
+\section{Partitions: one slice of RAM per task}
+\srcnote{week 4 notes, Unit 2, ``The Target'', ``Linker Tools You Need'', ``The Partition Block''; week 4 self-assessment, 8--10}
+
+\begin{center}
+\begin{tikzpicture}[x=1cm, y=1cm, font=\footnotesize]
+\foreach \x/\w/\t/\c in {0/1.5/stack/red!15, 1.5/1.5/variables/green!20, 3/1.5/unused/black!5} {\draw[fill=\c] (\x,0) rectangle (\x+\w,0.8); \node at (\x+\w/2,0.4) {\t};}
+\foreach \x/\w/\t/\c in {4.5/1.5/stack/red!15, 6/1.5/variables/green!20, 7.5/1.5/unused/black!5} {\draw[fill=\c] (\x,0) rectangle (\x+\w,0.8); \node at (\x+\w/2,0.4) {\t};}
+\draw[fill=blue!10] (9,0) rectangle (11.2,0.8); \node at (10.1,0.4) {kernel data};
+\draw[fill=blue!10] (11.2,0) rectangle (13.6,0.8); \node at (12.4,0.4) {... stack (MSP)};
+\draw[very thick] (0,-0.1) rectangle (4.5,0.9); \draw[very thick] (4.5,-0.1) rectangle (9,0.9);
+\node[above] at (2.25,0.9) {\textbf{partition A, 4 KB}}; \node[above] at (6.75,0.9) {\textbf{partition B, 4 KB}};
+\foreach \x/\t in {0/0x20000000, 4.5/0x20001000, 9/0x20002000} \node[below, font=\scriptsize] at (\x,-0.12) {\cc{\t}};
+\node[font=\footnotesize, anchor=west] at (5.6,-0.85) {overflow of B's stack: it leaves the partition at once}; \draw[-{Stealth}] (5.6,-0.85) -- (4.3,-0.85) -- (4.3,-0.45);
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+\item \textbf{Fixed}, decided at link time.
+\item \textbf{4 KB, aligned to 4 KB}: the shape that an MPU region can cover. It wastes memory: a 1.1 KB task takes 4.
+\item \textbf{RAM only}: code and constants stay in Flash, shared (a single \cc{printf}).
+\item \textbf{Stack at the bottom, variables above}. The stack grows down: an overflow leaves the partition at once, where the MPU stops it. With the stack at the top it would overwrite the variables \textbf{of the same task}, silently, and no MPU could notice.
+\item The kernel has its data after the partitions and its stack at the top of RAM.
+\end{itemize}
+
+\needspace{17\baselineskip}
+\subsection*{The linker script}
+\begin{shcode}
+.task_a_stack ALIGN(ORIGIN(RAM), 4096) (NOLOAD) : {
+    _task_a_part_start = .;
+    . = . + TASK_STACK_SIZE;               # reserve 1 KB
+    _task_a_stack_top = .;                 # 0x20000400
+} > RAM
+.task_a_data : {
+    . = ALIGN(4);  _task_a_data_start = .;
+    *task_a.o(.data .data.* .bss .bss.* COMMON)
+    . = ALIGN(4);  _task_a_data_end = .;
+} > RAM AT > FLASH
+_task_a_data_load = LOADADDR(.task_a_data);
+.task_a_pad (NOLOAD) : {
+    . = _task_a_part_start + PART_SIZE;  _task_a_part_end = .;
+} > RAM
+ASSERT(_task_a_data_end <= _task_a_part_end, "task A data does not fit")
+\end{shcode}
+\begin{itemize}
+\item \cc{(NOLOAD)}: reserves addresses without storing bytes in the image (stack and padding).
+\item \cc{*task\_a.o(...)}: only the variables of that file. The task's \cc{.bss} goes into the same section, so its zeros \textbf{are stored in Flash} and a single loop initialises everything.
+\item \textbf{First match wins}: each section goes to the first rule that names it. The partition rules must come \textbf{before} the generic \cc{*(.data*)} and \cc{*(.bss*)}, otherwise the task variables would end up in the kernel's RAM.
+\item \cc{\_task\_a\_stack\_top} and the first variable have the same address \cc{0x20000400}, but they do not overlap: the stack is \emph{full descending}, the first \cc{push} writes at \cc{0x200003FC}.
+\end{itemize}
+\cc{partition\_init()} copies the initial values from \cc{\_data\_load} to \cc{\_data\_start}, as the \cc{Reset\_Handler} does for the kernel, but for each task right before it starts.
+
+\begin{pitfallbox}
+Partitions \textbf{lay out} memory, they do not \textbf{defend} it: at run time nobody compares an address with the boundaries. \cc{DEMO=rogue} corrupts the clock exactly as before.
+\end{pitfallbox}
+
+\section{Two stacks: MSP and PSP}
+\srcnote{week 4 notes, ``Two Stack Pointers: MSP and PSP''; week 4 self-assessment, 11 and 13}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{MSP} (main) & \textbf{PSP} (process) \\
+\midrule
+who uses it & \textbf{Handler mode, always}; Thread mode after reset (\cc{main}) & Thread mode when \cc{SPSEL} = 1: the tasks \\
+where it is & at the top of RAM & inside the task's partition \\
+\bottomrule
+\end{tabularx}
+\end{center}
+A task runs with \textbf{\cc{CONTROL} = 3}: \cc{nPRIV} (bit 0) = 1 and \cc{SPSEL} (bit 1) = 1. The stack must be in the partition: it holds local variables, return addresses and exception frames, so the task needs it. And the kernel, which always uses MSP, never works on a task's stack.
+
+\begin{rulebox}[\texttt{EXC\_RETURN}: bit 2 says which stack]
+\cc{0xFFFFFFF9}: Thread mode, \textbf{MSP} (bit 2 = 0). \quad \cc{0xFFFFFFFD}: Thread mode, \textbf{PSP} (bit 2 = 1).
+\end{rulebox}
+
+\section{Starting a task: the fake frame}
+\srcnote{week 4 notes, ``Starting a Task: task\_launch and the Fake Frame''; week 4 self-assessment, 12--13}
+
+The kernel cannot call the task like a function: it would run in Handler mode, privileged, on MSP. Mode, privilege, stack and PC must change \textbf{together}, and the only mechanism that does it is the \textbf{exception return}. But the task was never interrupted, so the kernel \textbf{builds by hand} the frame that the hardware expects.
+
+\cc{task\_launch(i)}:
+\begin{enumerate}
+\item it records the current task, calls \cc{mpu\_set\_task\_region()} and \cc{partition\_init()};
+\item it writes 8 words just below the top of the task's stack;
+\item it puts their address in \cc{PSP}, sets \cc{nPRIV} = 1, and returns \cc{0xFFFFFFFD}.
+\end{enumerate}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l l L@{}}
+\toprule
+\textbf{word} & \textbf{register} & \textbf{address for B} & \textbf{value} \\
+\midrule
+\cc{frame[0..4]} & r0--r3, r12 & \cc{0x200013E0}--\cc{F0} & 0 \\
+\cc{frame[5]} & lr & \cc{0x200013F4} & \cc{task\_exit}: if the task function returns, it ends up there \\
+\cc{frame[6]} & pc & \cc{0x200013F8} & task entry, with bit 0 cleared \\
+\cc{frame[7]} & xPSR & \cc{0x200013FC} & \cc{0x01000000}: the \textbf{Thumb bit}, without which a UsageFault is raised \\
+\bottomrule
+\end{tabularx}
+\end{center}
+The hardware pops the 32 bytes and the task starts with PSP exactly at the top of the stack, \cc{0x20001400}.
+
+\subsection*{\texttt{SVC\_Handler} with two stacks}
+An \cc{svc} can come from \cc{main} (only once, to start the tasks: \cc{svc \#5}) or from a task. The frame is on the stack of whoever executed it:
+\begin{asmcode}
+SVC_Handler:
+    tst   lr, #4            /* bit 2 of EXC_RETURN */
+    ite   eq
+    mrseq r0, msp           /* 0: it came from MSP (main) */
+    mrsne r0, psp           /* 1: it came from PSP (a task) */
+    mov   r1, lr
+    bl    svc_dispatch      /* r0 = EXC_RETURN to use */
+    bx    r0
+\end{asmcode}
+\cc{svc\_dispatch(frame, exc\_return)} now \textbf{decides where to return}, by returning an \cc{EXC\_RETURN}:
+\begin{itemize}
+\item \cc{SYS\_START\_TASKS} (5): launches the first task;
+\item \cc{SYS\_EXIT} (4): launches the next one, or returns to \cc{main};
+\item any other: result in \cc{frame[0]} and the same \cc{exc\_return} it received.
+\end{itemize}
+
+\subsection*{How a task ends}
+The task returns from its function $\to$ \cc{task\_exit} (it was in \cc{lr}) $\to$ \cc{sys\_exit}: \cc{svc \#4} $\to$ \cc{task\_exit\_current()}.
+\begin{itemize}
+\item \textbf{There is another task}: \cc{return task\_launch(current + 1)}, that is, a new MPU region, a new frame, \cc{0xFFFFFFFD}.
+\item \textbf{It was the last one}: \cc{current = -1}, clears \cc{nPRIV} and returns \cc{0xFFFFFFF9}. Without clearing it, \cc{main} would resume unprivileged and fault at the first UART access.
+\end{itemize}
+
+\section{The Cortex-M3 MPU}
+\srcnote{week 4 notes, Unit 3; prof's lecture-notes week 4, Unit 3; week 4 self-assessment, 14--15}
+
+\begin{rulebox}[Region rules]
+\begin{itemize}
+\item \textbf{8 regions}, each with a base, a size, permissions and an \cc{ENABLE} bit.
+\item Size = \textbf{power of 2}, minimum \textbf{32 bytes}, maximum 4 GB.
+\item The base is a \textbf{multiple of the size}: 4 KB can start at \cc{0x20001000}, not at \cc{0x20000400}.
+\item \textbf{Unprivileged} access outside every region, or not permitted: \textbf{blocked}, with a MemManage fault.
+\item \textbf{Privileged} access outside every region: with \cc{PRIVDEFENA} = 1 the default map applies (the kernel sees everything); with 0 it is blocked too.
+\end{itemize}
+\end{rulebox}
+The registers are at \cc{0xE000ED90}, writable only by privileged code: a task cannot turn the MPU off. At reset it is \textbf{off}.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\cc{MPU\_TYPE} & \cc{0xE000ED90} & bits 15:8 = number of regions (reads \cc{0x800}: 8) \\
+\cc{MPU\_CTRL} & \cc{0xE000ED94} & bit 0 \cc{ENABLE}, bit 2 \cc{PRIVDEFENA}. The code writes \textbf{5} \\
+\cc{MPU\_RNR} & \cc{0xE000ED98} & number of the region that the two registers below refer to \\
+\cc{MPU\_RBAR} & \cc{0xE000ED9C} & base (31:5), bit 4 \cc{VALID}, 3:0 number. With \cc{VALID} = 1 there is no need to write \cc{RNR} \\
+\cc{MPU\_RASR} & \cc{0xE000EDA0} & bit 28 \cc{XN}, 26:24 \cc{AP}, 18:16 \cc{S C B}, 5:1 \cc{SIZE}, 0 \cc{ENABLE} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{center}\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+\cc{AP} & \textbf{privileged} & \textbf{unprivileged} & \textbf{use} \\
+\midrule
+\cc{000} & none & none & \\
+\cc{001} & RW & none & \\
+\cc{010} & RW & RO & \\
+\cc{011} & RW & RW & task partition \\
+\cc{110} & RO & RO & Flash \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{XN} (execute never) forbids executing from the region: a task cannot run code that it wrote in RAM. \cc{S}, \cc{C}, \cc{B} describe the memory for the caches: here they change nothing.
+
+\subsection*{Computing \texttt{RBAR} and \texttt{RASR}}
+\begin{rulebox}[Formulas]
+\cc{SIZE} $= \log_2(\text{size}) - 1$, written in bits 5:1 (hence $\times 2$), plus \cc{ENABLE}.\\
+\cc{RBAR} = base + \cc{0x10} (\cc{VALID}) + region number.
+\end{rulebox}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{region 0: Flash} & \textbf{region 1: B's partition} \\
+\midrule
+base and size & 0, 4 MB = $2^{22}$: \cc{SIZE} = 21 & \cc{0x20001000}, 4 KB = $2^{12}$: \cc{SIZE} = 11 \\
+\cc{XN} & 0 (code runs from it) & 1: \cc{0x10000000} \\
+\cc{AP} & \cc{110}: \cc{0x06000000} & \cc{011}: \cc{0x03000000} \\
+\cc{S}, \cc{C} & C: \cc{0x00020000} & S + C: \cc{0x00060000} \\
+\cc{SIZE} $\times 2$ + \cc{ENABLE} & \cc{0x2A + 1 = 0x2B} & \cc{0x16 + 1 = 0x17} \\
+\cc{RASR} & \textbf{\cc{0x0602002B}} & \textbf{\cc{0x13060017}} \\
+\cc{RBAR} & \textbf{\cc{0x00000010}} & \textbf{\cc{0x20001011}} (A: \cc{0x20000011}) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{Two regions} are enough: Flash, the same for everyone, and the partition of the task running \textbf{now}. Everything else (the other partition, kernel, peripherals) has no region. The MPU state of a task is a single number: the base of region 1.
+
+\begin{ccode}
+void mpu_init(void) {                       /* once, from main */
+    MPU->RBAR = 0x00000000 | MPU_RBAR_VALID | 0;
+    MPU->RASR = MPU_RASR_AP(MPU_AP_RO) | MPU_RASR_C
+              | MPU_RASR_SIZE(22) | MPU_RASR_ENABLE;
+    MPU->CTRL = MPU_CTRL_ENABLE | MPU_CTRL_PRIVDEFENA;
+    __asm volatile ("dsb" ::: "memory");    /* the writes are complete... */
+    __asm volatile ("isb" ::: "memory");    /* ...before the next instruction */
+}
+void mpu_set_task_region(uint32_t base, uint32_t size) {  /* at every launch */
+    MPU->RBAR = base | MPU_RBAR_VALID | 1;
+    MPU->RASR = MPU_RASR_XN | MPU_RASR_AP(MPU_AP_FULL_RW)
+              | MPU_RASR_S | MPU_RASR_C
+              | MPU_RASR_SIZE(__builtin_ctz(size)) | MPU_RASR_ENABLE;
+    /* dsb, isb */
+}
+\end{ccode}
+\cc{\_\_builtin\_ctz(4096)} = 12: the trailing zeros of a power of 2 are its $\log_2$. The macro \cc{MPU\_RASR\_SIZE(n)} computes $(n-1) \cdot 2$. Between \cc{mpu\_init} and the first task region 1 is missing, but only privileged code is running.
+
+\section{The MemManage fault}
+\srcnote{week 4 notes, ``Catching Violations: The MemManage Fault'', ``Running with the MPU On''; week 4 self-assessment, 16--17}
+
+The refused access \textbf{does not happen} and exception 4 starts. The cause is in the low byte of \cc{CFSR} (\cc{0xE000ED28}):
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}c l l L@{}}
+\toprule
+\textbf{bit} & \textbf{value} & \textbf{name} & \textbf{refused} \\
+\midrule
+0 & \cc{0x01} & \cc{IACCVIOL} & an instruction \textbf{fetch} (for example from an XN region) \\
+1 & \cc{0x02} & \cc{DACCVIOL} & a \textbf{data} load or store \\
+3 & \cc{0x08} & \cc{MUNSTKERR} & restoring the frame on \textbf{exit} from an exception \\
+4 & \cc{0x10} & \cc{MSTKERR} & saving the frame on \textbf{entry} \\
+7 & \cc{0x80} & \cc{MMARVALID} & \cc{MMFAR} (\cc{0xE000ED34}) holds the refused address \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Read \cc{MMFAR} \textbf{only if} \cc{MMARVALID} = 1, otherwise it may be an old value. Several bits can be 1 together.
+\begin{itemize}
+\item \cc{rogue}: \textbf{\cc{0x82}} = \cc{MMARVALID + DACCVIOL}, address \cc{0x20002004}, \cc{uptime\_ms}. The clock is intact and the fault is \textbf{on the guilty instruction}.
+\item \cc{overflow}: \textbf{\cc{0x92}} = \cc{MMARVALID + MSTKERR + DACCVIOL}, address \cc{0x20000FDC}, just below B's partition. The push is forbidden; then the CPU tries to save the fault frame on the same out-of-bounds PSP and is refused there too.
+\end{itemize}
+
+\section{The kernel must validate pointers}
+\srcnote{week 4 notes, ``Why the Kernel Must Validate Pointers''; week 4 self-assessment, 18--19}
+
+The MPU does \textbf{not} stop \cc{badptr}: in \cc{sys\_write(\&uptime\_ms, 16)} it is the \textbf{kernel}, privileged, that reads. The task would use the kernel to read what it is not allowed to read. So the kernel only accepts buffers that the caller could read on its own: \textbf{entirely} in its partition \textbf{or} entirely in Flash.
+\begin{ccode}
+static int in_range(uint32_t p, uint32_t len, uint32_t start, uint32_t end) {
+    return p >= start && p <= end && len <= end - p;
+}
+/* in sys_write_impl: */
+const struct task *t = task_current();         /* 0 if the kernel calls */
+if (t != 0 && !in_range(a0, len, t->part_start, t->part_end)
+           && !in_range(a0, len, 0x00000000, 0x00400000))
+    return (uint32_t)-1;
+\end{ccode}
+\begin{pitfallbox}[Why not \texttt{p + len <= end}]
+The sum can \textbf{overflow}: \cc{0x20001F00 + 0xFFFFFF00 = 0x20001E00}, less than \cc{end}, and the check passes with a huge length. \cc{end - p}, instead, cannot go below zero, because \cc{p <= end} has already been checked.
+\end{pitfallbox}
+A refused system call returns \cc{-1}: it is an ordinary error, the task continues.
+
+\begin{rulebox}[In one sentence]
+The \textbf{MPU} stops what the task does \textbf{by itself}; the \textbf{kernel checks} stop what the task \textbf{asks the kernel} to do. You need both.
+\end{rulebox}
+
+\section{True or false}
+\begin{truefalse}
+1 & The offset of a virtual address is translated. & \textbf{False}: it is copied. \\
+2 & After a page fault is resolved, execution moves to the next instruction. & \textbf{False}: the same one is re-executed. \\
+3 & A TLB miss is a page fault. & \textbf{False}: the page may be in RAM; the table is read. \\
+4 & The MPU translates addresses. & \textbf{False}: it only checks. \\
+5 & The MPU check always takes the same time. & \textbf{True}. \\
+6 & Partitions alone stop a rogue task. & \textbf{False}: they lay out, they do not defend. \\
+7 & An 8 KB region can start at \cc{0x20003000}. & \textbf{False}: it is not a multiple of \cc{0x2000}. \\
+8 & A task runs with \cc{CONTROL} = 3. & \textbf{True}: unprivileged, on PSP. \\
+9 & A handler can run on PSP. & \textbf{False}: Handler mode uses MSP. \\
+10 & With \cc{PRIVDEFENA} = 1 the kernel is limited to the regions too. & \textbf{False}: with 0. \\
+11 & \cc{MMFAR} is always valid in a MemManage fault. & \textbf{False}: only with \cc{MMARVALID}. \\
+12 & The MPU stops a \cc{sys\_write} with a kernel pointer. & \textbf{False}: the kernel does the read. \\
+13 & The Thumb bit in the fake frame is optional. & \textbf{False}: without it, UsageFault. \\
+\end{truefalse}
+
+\section{Open questions}
+\qa{1. What are the four jobs of an OS with respect to memory?}{Placement (where code, data and stacks go), sharing (common libraries and buffers), protection (no access to memory that is not yours), and running more programs than fit in RAM.}
+\qa{2. Why is dynamic allocation a bad fit for a real-time system?}{A request can fail at run time, its duration depends on the state of the heap, and the heap fragments: free memory is split into holes that are too small. A deadline needs a bounded, known time.}
+\qa{3. Why do real systems use multi-level page tables?}{A flat table for 32-bit addresses and 4 KiB pages needs $2^{20}$ entries, 4 MiB per process, mostly invalid. With two levels, second-level tables exist only for the parts of the address space that are used.}
+\qa{4. What is the TLB and why must it be flushed?}{A small cache in the MMU with recent page-to-frame translations; without it each access would need two more memory reads. It must be flushed when a page table changes or the process is switched, or the MMU would use old translations.}
+\qa{5. Why does a microcontroller have an MPU and not an MMU?}{The MPU costs a few registers instead of page tables, a walker and a TLB; it uses less power; every check takes the same time; there is no disk to swap to; and programs are small and fixed. The price is that there is no translation.}
+\qa{6. Why is the stack placed at the bottom of the partition?}{The stack grows down, so an overflow leaves the partition immediately and the MPU stops it. With the stack at the top, an overflow would silently overwrite the task's own variables, inside the allowed region.}
+\qa{7. Why does the kernel start a task with a fabricated exception frame?}{The task must run in Thread mode, unprivileged, on PSP, at a given PC. Only an exception return changes all of these at once. A new task was never interrupted, so the kernel writes the frame the hardware expects and returns \texttt{0xFFFFFFFD}.}
+\qa{8. Why must the kernel validate pointers even with the MPU on?}{A system call runs privileged, so the MPU does not stop the kernel. Without a check, a task could read or write kernel memory through the kernel. The buffer must lie entirely in the caller's partition or in Flash.}
+
+\section{Exercises}
+\exer{1. Translation}{like week 4 self-assessment, 3}
+PTBR = \cc{0x00040000}, two-level table 10+10+12. VA = \cc{0x01003F10}. The directory entry contains \cc{0x00052000}, the table entry contains the frame \cc{0x00123000}. Give dir, tbl, offset, the two addresses read and the PA.
+
+\exer{2. EAT}{like week 4 self-assessment, 4}
+$m = 40$ ns, two levels. (a) EAT with $h = 0.9$. (b) Minimum $h$ for a maximum slowdown of 5\%. (c) The same with four levels.
+
+\exer{3. MPU region}{like week 4 self-assessment, 14}
+A task needs 10 KB of RAM, RW, not executable. Region size, \cc{SIZE}, a valid base after \cc{0x20002000}, \cc{RBAR} for region 1 and \cc{RASR} (with S and C).
+
+\exer{4. Layout}{like week 4 self-assessment, 9 and 12}
+\cc{PART\_SIZE} = 8 KB, 2 KB stack. For Task B (the second one): partition boundaries, stack top, address of the first variable, address of the \cc{pc} in the fake frame.
+
+\exer{5. Diagnosis}{like week 4 self-assessment, 16--17}
+(a) \cc{CFSR = 0x01}. (b) \cc{CFSR = 0x82}, \cc{MMFAR = 0x40004000}. What did the task do?
+
+\exer{6. Which \cc{sys\_write} calls pass?}{week 4 self-assessment, 18}
+B's partition: \cc{0x20001000}--\cc{0x20002000}. (a) \cc{0xC40}, 20 bytes. (b) \cc{0x20001FF0}, 32 bytes. (c) \cc{0x20000400}, 8 bytes. (d) \cc{0x003FFFF8}, 16 bytes. (e) \cc{0x20002000}, 0 bytes.
+
+\subsection*{Solutions}
+\soln{1}{Page number \cc{0x01003} = 4099: dir = 4, tbl = 3, offset \cc{0xF10}. Addresses read: \cc{0x00040010} and \cc{0x0005200C}. PA = \cc{0x00123F10}.}
+\soln{2}{(a) $0.9 \cdot 40 + 0.1 \cdot 120 = 48$ ns, +20\%. (b) $2(1-h) \le 0.05$: $h \ge 0.975$. (c) $4(1-h) \le 0.05$: $h \ge 0.9875$.}
+\soln{3}{Next power of 2: 16 KB = $2^{14}$, \cc{SIZE} = 13. Base multiple of \cc{0x4000}: \cc{0x20004000}. \cc{RBAR = 0x20004011}. \cc{RASR}: \cc{0x10000000 + 0x03000000 + 0x00060000 + 0x1A + 1 = 0x1306001B}.}
+\soln{4}{Partition \cc{0x20002000}--\cc{0x20004000}. Stack top \cc{0x20002800}, which is also the address of the first variable. The frame starts at \cc{0x200027E0}, the \cc{pc} is at \cc{+24}: \cc{0x200027F8}.}
+\soln{5}{(a) It tried to \textbf{execute} from a forbidden area, for example its own RAM (XN); \cc{MMFAR} is not valid. (b) It read or wrote UART0 directly: peripherals have no region for the tasks.}
+\soln{6}{(a) passes, it is in Flash. (b) no: it ends at \cc{0x20002010}. (c) no: it belongs to A. (d) no: it goes past the end of Flash. (e) passes: \cc{p == end} and \cc{len} = 0, no byte is read.}
+
+\begin{reviewsheet}
+\fsec{Memory}
+four jobs & placement, sharing, protection, more programs than memory \\
+MPU & \textbf{does not translate}, it checks: 8 regions, constant time. Violation: MemManage \\
+MMU & \textbf{translates} and checks: page tables, TLB, variable time. Violation: page fault \\
+partitions & lay out memory, \textbf{do not defend it} \\
+\fseg{Two-level paging (10 + 10 + 12)}
+VA $\to$ PA & dir = bits 31:22, tbl = 21:12, offset = last 3 hex digits. Entry at base + index $\times$ 4. PA = frame + offset \\
+EAT & $m(3 - 2h)$; slowdown $2(1-h)$; to stay below $s$: $h \ge 1 - s/2$ \\
+4 levels & miss $5m$, slowdown $4(1-h)$ \\
+\fseg{Two stacks}
+MSP & Handler mode, always; Thread mode at reset \\
+PSP & the tasks, with \cc{SPSEL} = 1. \cc{EXC\_RETURN} = \cc{0xFFFFFFFD} \\
+fake frame & 8 words: pc = task entry (bit 0 cleared), xPSR = \cc{0x01000000}, lr = \cc{task\_exit} \\
+\fseg{MPU}
+region & size a power of 2, minimum 32 bytes; base a \textbf{multiple of the size} \\
+\cc{RBAR} & base + \cc{0x10} + number \\
+\cc{RASR} & \cc{XN} bit 28, \cc{AP} 26:24, \cc{S C B} 18:16, \cc{SIZE} 5:1, \cc{ENABLE} 0. $\cc{SIZE} = \log_2(\text{size}) - 1$ \\
+\cc{AP} & \cc{011}: RW for everyone. \cc{110}: RO for everyone. \cc{001}: kernel only \\
+MMFSR & \cc{0x82} forbidden data, \cc{0x92} the frame could not be saved either (stack overflow) \\
+pointers & \cc{p >= start \&\& p <= end \&\& len <= end - p}, never \cc{p + len} (overflow) \\
+in one sentence & the MPU stops what the task does by itself, the checks stop what it \textbf{asks the kernel} to do \\
+\end{reviewsheet}
+\end{compact}

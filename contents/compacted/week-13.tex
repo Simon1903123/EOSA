@@ -1,0 +1,328 @@
+\begin{compact}{13}
+\chapter{Designing with an RTOS, and the mock exam}
+
+No new mechanism: we use the pieces of weeks 7--12. Two parts: (1) \textbf{three applications} written starting from the requirements, which the prof chose as the \textbf{kind of exercise of the second part} of the exam; (2) the \textbf{mock exam of the first part}, done in class on 17 December. The third application was not explained in class: it comes from slides, notes and code.
+
+\section{The method: from the requirements to the program}
+\srcnote{week 13 notes, ``Course information'', ``From the requirements to the architecture''; \texttt{Exam.md}, ``Structure''}
+
+You receive the requirements in English, a skeleton that already compiles (\cc{Makefile}, constants, empty tasks) and the compiler. The prof said to allow about \textbf{45 minutes} for an exercise like this. The \textbf{logic} counts, not perfect code.
+\begin{rulebox}[The steps]
+\begin{enumerate}
+\item \textbf{Underline}: periods, deadlines, first release, who goes first if two tasks are ready together, how many iterations, what to print.
+\item \textbf{Tasks}: how many? Is each one periodic, aperiodic (waits for an event) or one-shot?
+\item \textbf{Data}: does only the \textbf{latest value} count or do \textbf{all} of them? Who is the \textbf{owner} of each piece of state?
+\item \textbf{\cc{main}}: creates the objects, creates the tasks, starts the scheduler. Compile and test with the empty tasks.
+\item One task at a time, testing every time. At the end compare the output with the requirements, line by line.
+\end{enumerate}
+If something is not written, \textbf{make an assumption and justify it}.
+\end{rulebox}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}L l L@{}}
+\toprule
+\textbf{if the text says} & \textbf{use} & \textbf{with} \\
+\midrule
+``the latest reading'' & \textbf{1-slot} queue & \cc{xQueueOverwrite}, \cc{xQueuePeek} \\
+every event counts, in order & queue with several slots & \cc{xQueueSend}, \cc{xQueueReceive} \\
+a variable used by two tasks & mutex & take, touch the data, give \\
+``every 20 ticks'' & periodic task & \cc{xTaskDelayUntil} \\
+``when the user\dots'' & aperiodic task & a call that \textbf{blocks} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\needspace{18\baselineskip}
+The three task skeletons:
+\begin{ccode}
+TickType_t release = 0;                 /* periodic: 0 if the text says so, */
+for (;;) {                              /* otherwise xTaskGetTickCount() */
+    /* work */
+    xTaskDelayUntil(&release, PERIOD);
+}
+for (;;) {                              /* aperiodic */
+    xQueueReceive(events, &event, portMAX_DELAY);
+    /* work */
+}
+TickType_t t = 0;                       /* one-shot at tick 45 */
+xTaskDelayUntil(&t, 45);
+/* work */
+vTaskSuspend(NULL);                     /* a task never returns */
+\end{ccode}
+\begin{itemize}
+\item \cc{xTaskDelayUntil} computes \cc{release + PERIOD}, sleeps until then and \textbf{updates} \cc{release} \textbf{by itself} (this is why it wants the pointer). If that time is already past it does not sleep.
+\item \cc{vTaskDelay} counts from the \textbf{end} of the work: the period gets longer at every iteration.
+\end{itemize}
+\begin{pitfallbox}
+A \cc{for (;;)} without any blocking call, in a high-priority task, \textbf{stops all the others}. And prints steal CPU time: few of them, and never in a critical section.
+\end{pitfallbox}
+
+\section{Application 1: sampler and controller}
+\srcnote{week 13 notes, Unit 1; \texttt{week-13/solution/apps/sample.c}}
+
+\textbf{Requirements.} A sampler produces a reading every \textbf{20 ticks} (value = twice its number). A controller, every \textbf{50 ticks}, deadline 50, computes 10 minus the \textbf{latest} reading. Both start at tick 0; if they fall on the same tick, the controller uses the reading \textbf{of that tick}.
+
+\textbf{Choices.} Sampler at the \textbf{higher} priority, so on the same tick it runs first. A single-slot queue used as a \textbf{mailbox}:
+\begin{ccode}
+samples = xQueueCreate(1, sizeof(Sample));            /* in main */
+
+const Sample item = {id, xTaskGetTickCount(), (int)id * 2};  /* sampler */
+xQueueOverwrite(samples, &item);
+
+BaseType_t ok = xQueuePeek(samples, &item, 0);        /* controller */
+configASSERT(ok == pdPASS);
+const int output = 10 - item.value;
+TickType_t response = xTaskGetTickCount() - release;
+misses += response > CONTROL_DEADLINE;                /* 0 or 1 */
+\end{ccode}
+\compactfig[1]{w13-u1-timeline.png}{Which reading each run of the controller uses. Readings 1, 3, 4, 6, 8 and 9 are overwritten, and this is correct.}
+\begin{itemize}
+\item \textbf{\cc{xQueueOverwrite}} never blocks and works only for 1-slot queues. With \cc{xQueueSend} the sampler would block, or would lose the new reading.
+\item \textbf{\cc{xQueuePeek}} reads without removing. If the controller runs twice without new readings, with \cc{xQueueReceive} the second time it finds the queue empty.
+\item \textbf{Swapped priorities}: at tick 0 the controller starts first, the queue is empty, \cc{ASSERT failed} (tried in QEMU).
+\end{itemize}
+\begin{rulebox}[Three numbers not to mix up]
+\textbf{Response time} = finish $-$ release. \textbf{Age} = time of the read $-$ time of the sample. \textbf{Miss} if response time $>$ deadline (equal is fine).
+
+By hand: for a release at tick $r$, the sample is the last multiple of 20 not after $r$. At 50: tick 40, number 2, value 4, output 6, age 10.
+\end{rulebox}
+
+\section{Application 2: alarm and acknowledge}
+\srcnote{week 13 notes, Unit 2; \texttt{week-13/solution/apps/alarm.c}}
+
+\textbf{Requirements.} A monitor reads the level of a tank every 20 ticks and reports only when it \textbf{crosses} 60\% going up. The alarm stays on until the user types \cc{ack}, even if the level goes down. After the \cc{ack}, a level that is still high does not switch it on again.
+\compactfig[0.95]{w13-u2-architecture.png}{Two tasks send events to the same queue. Only the Alarm task changes the state: no shared variables, no mutex.}
+\begin{ccode}
+/* monitor, priority 2, periodic */
+const int high = level >= ALARM_THRESHOLD_PERCENT;
+if (high && !was_high) {                   /* crossing, not level */
+    const Event event = ALARM;
+    xQueueSend(events, &event, portMAX_DELAY);
+}
+was_high = high;
+
+/* console, priority 1 */
+wait_for_command("ack");                   /* sleeps on the UART */
+const Event event = ACK;
+xQueueSend(events, &event, portMAX_DELAY);
+
+/* alarm, priority 3 */
+xQueueReceive(events, &event, portMAX_DELAY);
+const int next = event == ALARM;
+if (next != latched) { latched = next; /* print ON or OFF */ }
+\end{ccode}
+\begin{rulebox}[Two different memories]
+\cc{was\_high} is about the \textbf{water} and belongs to the monitor; \cc{latched} is about the \textbf{alarm} and belongs to the Alarm task. The \cc{ack} changes only the second one: this is why the alarm does not start again until the level goes down and up again.
+\end{rulebox}
+\compactfig[0.95]{w13-u2-level.png}{Level high from tick 100 to 199 of every cycle of 240: ON at 100, OFF when you type \cc{ack}, ON again at 340.}
+\begin{itemize}
+\item \textbf{Why not the mailbox?} An \cc{ACK} could overwrite an \cc{ALARM} not read yet. Here every event counts: FIFO.
+\item \textbf{First release}: the text does not mention tick 0, so the monitor starts from \cc{xTaskGetTickCount()}.
+\item An \cc{ack} with the alarm off does nothing, and it is \textbf{not} remembered for the next alarm.
+\end{itemize}
+
+\section{Application 3: log and control}
+\srcnote{week 13 notes, Unit 3 (not explained in class); \texttt{week-13/solution/apps/logging.c}}
+
+\textbf{Requirements.} A controller makes one step every 50 ticks, with a deadline of \textbf{20}. A logger, only once at tick 45, reads the counter and writes it to a slow memory: \textbf{30 ticks}. The controller must not be delayed, and the log contains the value read at 45.
+\begin{ccode}
+xSemaphoreTake(count_mutex, portMAX_DELAY);     /* logger */
+const unsigned saved = step_count;              /* copy... */
+xSemaphoreGive(count_mutex);                    /* ...and release at once */
+vTaskDelay(WRITE_TICKS);                        /* the slow write */
+\end{ccode}
+\compactfig[1]{w13-u3-timeline.png}{Top: mutex only for the copy, response time 0. Bottom: mutex held during the write, the controller gets it at 75 and misses the deadline of 70.}
+\begin{rulebox}[Take, copy, give; then the slow work]
+With the mutex held: wait $75 - 50 = 25 > 20$, \textbf{miss}. Neither the high priority nor priority inheritance helps: the logger is not waiting for the CPU, it is waiting for the memory.
+
+\textbf{Longest wait} for the mutex = deadline $-$ work still to do. With 3 ticks of work: $20 - 3 = 17$.
+\end{rulebox}
+
+\section{What the first part looks like}
+\srcnote{week 13 notes, ``How the exam is made''; week 12, ``Course information''. Said in class on 9, 10 and 17 December}
+
+\begin{itemize}
+\item On \textbf{Moodle}, 60 minutes: \textbf{five or six exercises} of about 10 minutes, plus the time to read the reference sheets.
+\item Always one on \textbf{scheduling} and one on \textbf{semaphores} or similar; the others \textbf{rotate} over the whole programme.
+\item Every question has a \textbf{story}: remove it, and look for the exercise seen in class underneath.
+\item The \textbf{reference sheets} at the beginning of the question (API, semaphore notation, how to read \cc{nm}) contain all you need. There is no other documentation. Paper and calculator are allowed.
+\item The marking is \textbf{automatic}: the format counts (no spaces, capitals if required). A wrong answer \textbf{loses no points}: always answer.
+\end{itemize}
+
+\section{The mock exam of 17 December}
+\srcnote{week 13 notes, ``Mock exam: the first part (17 December)''; schedule checked with schedsim, queue output in QEMU}
+
+\begin{pitfallbox}[Reconstructed, not copied]
+The text is only on Moodle: this comes from what was said in class. \textbf{Missing}: the number of photos of exercise 2c, the bytes of the dump of 3 (except the first four), the times of 4b and the whole text of 5. The \textbf{invented} numbers are marked.
+\end{pitfallbox}
+
+\textbf{1a. Round robin}, quantum 3~ms, no overhead: A(0,\,7), B(3,\,4), C(3,\,2), D(6,\,3), that is (arrival, CPU). One letter for every ms.
+\compactfig[1]{w13-exam-rr.png}{\cc{AAABBBCCAAADDDBA}. TA = 16, 12, 5, 8 (average 10.25); W = 9, 8, 3, 5 (average 6.25).}
+\begin{rulebox}[The two rules that cause mistakes]
+If at the same time a task \textbf{arrives} and a quantum \textbf{ends}: the arriving one enters the queue first, then the one whose quantum ended. If a task finishes \textbf{before} the quantum, the next one starts at once.
+\end{rulebox}
+
+\textbf{1b, 1c. The quantum.} Four tasks always ready, context switch $S = 50$~\textmu s, $Q$ multiple of 50.
+\begin{itemize}
+\item Overhead at most 5\%: $\dfrac{S}{Q + S} \leq 0.05$, so $Q + 50 \geq 1\,000$ and $Q \geq \mathbf{950}$~\textmu s.
+\item A task that stops runs again within 5\,000~\textmu s: $(n-1)\,Q + n\,S \leq 5\,000$, that is $3Q + 200 \leq 5\,000$ and $Q \leq \mathbf{1\,600}$~\textmu s. Three quanta (those of the others) but \textbf{four} switches.
+\end{itemize}
+
+\textbf{2a, 2b. Semaphores.} Six tasks in cycles: A; then \textbf{only one} of B and C; then D; then E \textbf{and} F in parallel; then A again. How many semaphores, and what is the initial value of A's one?
+\compactfig[0.9]{w13-exam-greenhouse.png}{Five semaphores. A's one starts from 2, the others from 0.}
+\begin{itemize}
+\item \textbf{One of the two} (B or C): \textbf{one} shared semaphore, signalled once. \textbf{Both} (E and F): \textbf{one each}, otherwise E can take two tokens.
+\item A waits for two tasks: \textbf{two waits} on the same semaphore. In the first round nobody has signalled, so it starts from \textbf{2}.
+\end{itemize}
+
+\textbf{2c. What appears?} \emph{camera} (priority 2) for each photo prints the letter and sends it to a \textbf{2-slot} queue; \emph{radio} (priority 1) receives and prints the same letter. With 4 photos (\dimmed{invented number}):
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L l l@{}}
+\toprule
+\textbf{runs} & \textbf{what happens} & \textbf{queue} & \textbf{screen} \\
+\midrule
+camera & prints A and B and sends them; prints C, the send \textbf{blocks} & 1 2 & \cc{ABC} \\
+radio & receives 1: a slot becomes free, camera resumes \textbf{before the print} & 2 & \cc{ABC} \\
+camera & 3 goes in; prints D, the send blocks & 2 3 & \cc{ABCD} \\
+radio & prints A; receives 2, camera resumes & 3 & \cc{ABCDA} \\
+camera & 4 goes in; it has finished & 3 4 & \cc{ABCDA} \\
+radio & prints B, then C and D & & \cc{ABCDABCD} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+It is the mistake the prof expects: when the radio \textbf{removes} an item, the more urgent task that was waiting for the slot starts \textbf{at once}.
+
+\textbf{3. Memory map and startup.} \cc{rate}, \cc{gain}, \cc{limit} in \cc{.data} (from \cc{0x20000000}), \cc{count} and \cc{errors} in \cc{.bss}; \cc{\_sidata} = \cc{0xC48}. In the dump only \cc{64 00 00 00} is real, \dimmed{the rest is invented}:
+\begin{shcode}
+0x0c40:  c0 46 c0 46 70 47 00 bf   64 00 00 00 2c 01 00 00
+0x0c50:  e8 03 00 00 10 00 00 00   4a 01 00 00 ff ff ff ff
+\end{shcode}
+\begin{rulebox}[The initial value of a \cc{.data} variable]
+(1) Distance from \cc{\_sdata} in RAM. (2) The same distance from \cc{\_sidata} in flash. (3) Four bytes read \textbf{in reverse} (little endian).
+
+\cc{gain}: \cc{0x20000004}, distance 4, flash \cc{0xC4C}, bytes \cc{2c 01 00 00} = \cc{0x12C} = \textbf{300}.
+\end{rulebox}
+\textbf{3b.} A student writes a single copy loop, from \cc{\_sidata}, that goes up to \cc{\_ebss}. It copies 20~B instead of 12, and the \cc{.bss} \textbf{has no bytes in flash}: \cc{errors} (distance 16) takes those at \cc{0xC58}, \cc{0x14A} = \textbf{330}, instead of 0.
+
+\textbf{4a. \cc{vTaskDelay}.} 4~ms tick, \textbf{at least} 30~ms \textbf{every time}. In class: $30/4 = 7.5$, ``we must round'', without giving the final number. With the rule of week 10: $n = \ceil{7.5} + 1 = \mathbf{9}$, because with 8 it can last only 28~ms. To be checked again when the solution comes out.
+
+\textbf{4b. Two interrupts.} Kernel threshold 5. The door is at level 2 (not masked, all in the handler), the button at level 6 (masked, deferred to a task). \dimmed{Invented times}: critical section of 30~\textmu s from 0, button at 5, door at 10; handlers 10 (door) and 5 (button), task 20.
+\compactfig[1]{w13-exam-interrupts.png}{The door interrupts even the critical section: response time 10. The button stays pending until 40 and finishes at 65: response time 60.}
+\begin{rulebox}
+Levels 0--4: they always start. Levels 5--7: they wait for the end of the critical section, but \textbf{they are not lost} (pending). Response time of a deferred interrupt: until the end of the \textbf{task}, not of the handler.
+\end{rulebox}
+
+\textbf{5. UART} with maskable and non-maskable interrupts: only mentioned in class. The rules are those of 4b and of week 10.
+
+\section{True or false}
+\begin{truefalse}
+1 & \cc{xQueueOverwrite} works with any queue. & \textbf{False}: only with 1 slot. \\
+2 & \cc{xQueuePeek} removes the item. & \textbf{False}: it copies it and leaves it there. \\
+3 & Response time 0 means that the task did not use the CPU. & \textbf{False}: the tick did not advance while it was running. \\
+4 & Finishing exactly at the deadline is a miss. & \textbf{False}: it must be $>$. \\
+5 & \cc{xTaskDelayUntil} updates \cc{release} by itself. & \textbf{True}. \\
+6 & An aperiodic task needs a delay. & \textbf{False}: it needs a call that blocks. \\
+7 & The \cc{ack} clears \cc{was\_high}. & \textbf{False}: only \cc{latched}. \\
+8 & Two kinds of events need two queues. & \textbf{False}: an \cc{enum} is enough. \\
+9 & Priority inheritance saves the deadline if the logger sleeps with the mutex. & \textbf{False}: it is not waiting for the CPU. \\
+10 & Between two turns of a task, with $n$ ready tasks, there are $n - 1$ switches. & \textbf{False}: $n$. \\
+11 & ``Only one of B and C'' needs two semaphores. & \textbf{False}: one shared. \\
+12 & The \cc{.bss} takes space in flash. & \textbf{False}: the startup clears it. \\
+13 & \cc{4a 01 00 00} is \cc{0x4A010000}. & \textbf{False}: \cc{0x0000014A}. \\
+14 & A masked interrupt is lost. & \textbf{False}: it stays pending. \\
+\end{truefalse}
+
+\section{Open questions}
+\qa{1. How do you go from the requirements to a design?}{For each requirement ask when the task must run, which task owns each piece of data, and how the information moves. Periods become xTaskDelayUntil, ``who goes first'' becomes a priority, ``the latest value'' becomes a one-slot queue. What is not written is an assumption to be justified.}
+\qa{2. Why a queue of one slot with overwrite and peek?}{The reader wants only the latest value. Overwrite never blocks and replaces the old value; peek copies the value and leaves it there, so the reader can use it again if nothing new has arrived. It works like a shared variable that is already protected.}
+\qa{3. What is the difference between response time and age of a sample?}{The response time goes from the release of the task to its completion. The age goes from the instant the sample was taken to the instant it is read. A controller can answer immediately and still use an old value.}
+\qa{4. How does xTaskDelayUntil work, and how is it different from vTaskDelay?}{It adds the period to the previous release and sleeps until that instant; if it is already past, it does not sleep. It also updates the variable. vTaskDelay counts from the moment of the call, so the execution time is added to every period.}
+\qa{5. Why does only one task change the state of the alarm?}{With a single owner there is no shared variable, so there is no race and no mutex. The other tasks ask for a change by sending an event, and the queue keeps the events in order.}
+\qa{6. Why detect a crossing instead of a high level?}{If the level stays high for many readings, only one alarm must be reported. The monitor compares the current reading with the previous one. After the acknowledgement a level that is still high does not start the alarm again.}
+\qa{7. Why must a critical section be short?}{A low-priority task that keeps a mutex during a slow operation blocks the high-priority task that needs it. Priority inheritance does not help if the owner is sleeping. Take the mutex, copy the data, give it back, then do the slow work on the copy.}
+\qa{8. In round robin, how do you choose the quantum?}{A long quantum wastes less time in context switches, a short one answers sooner. The overhead $S/(Q+S)$ gives the minimum quantum; the longest acceptable wait, $(n-1)Q + nS$, gives the maximum.}
+
+\section{Exercises}
+The first six are those of the self-assessment; the others follow the format of the mock exam, with other numbers.
+
+\exer{1. Age and deadline}{week 13 self-assessment, 1}
+Sampler every 20 ticks, controller every 50, deadline 50, first release 0. The controller reads at its release and finishes at ticks 4, 56, 106, 201. For each run: sample, age, response time, on time? When can the fifth one start?
+
+\exer{2. Which operation?}{week 13 self-assessment, 2}
+Samples 0, 1, 2 arrive at ticks 0, 20, 40, the next one after 100. The controller reads at 50 and at 100. What does it read with overwrite and peek? And with \cc{xQueueReceive}? And with \cc{xQueueSend} with timeout 0?
+
+\exer{3. The two memories}{week 13 self-assessment, 3}
+Threshold 60\%. Readings: 55 at 0, 60 at 20, 75 at 40, 59 at 60, 61 at 80, 55 at 100. \cc{ack} at 25 and at 65. What is printed and when? \cc{was\_high} and \cc{latched} at the end?
+
+\exer{4. The order of the events}{week 13 self-assessment, 4}
+Alarm off, two events already in the queue. What is printed with \cc{ALARM, ACK}? And with \cc{ACK, ALARM}?
+
+\exer{5. How long can the mutex be held?}{week 13 self-assessment, 5}
+Application 3: the run released at 50 needs 3 ticks after taking the mutex. How long can it wait at most? When does it finish with the short copy? And with the mutex held for the whole write?
+
+\exer{6. Write the code}{week 13 self-assessment, 6}
+A task publishes positions with two fields, \cc{mm} and \cc{tick}. Write \cc{update\_motion()}, which never waits: if there is no position, or the latest one is \textbf{more than 15 ticks} old, it calls \cc{stop\_motion()}, otherwise \cc{steer\_to(p.mm)}.
+
+\exer{7. Round robin}{\dimmed{added by me}, checked with schedsim}
+Quantum 2. A(0,\,5), B(1,\,3), C(4,\,4), D(6,\,1). Schedule, W and TA.
+
+\exer{8. The quantum}{\dimmed{added by me}}
+Five tasks always ready, switch 20~\textmu s, $Q$ multiple of 20. (a) Minimum for an overhead of at most 4\%. (b) Maximum so that a task that stops runs again within 3\,000~\textmu s.
+
+\exer{9. Semaphores}{\dimmed{added by me}}
+In cycles: P; then Q \textbf{and} R in parallel; then S; then \textbf{only one} of T and U; then P again. How many semaphores, how many waits and with which initial value?
+
+\exer{10. What appears?}{\dimmed{added by me}, checked in QEMU}
+2-slot queue. A sender, for $i = 1, 2, 3$, does an \cc{xQueueSend} of $i$ and \textbf{then} prints the lowercase letter (a, b, c). A receiver receives and prints the uppercase one. Output if (a) the receiver has priority 2 and the sender 1; (b) the opposite?
+
+\exer{11. From the dump to the RAM}{\dimmed{added by me}}
+\cc{speed} (D, \cc{0x20000000}), \cc{mode} (D, \cc{0x20000004}), \cc{ticks} (B, \cc{0x20000008}); \cc{\_sidata} = \cc{0xA30}.
+\begin{shcode}
+0x0a30:  10 27 00 00 05 00 00 00   ff 01 00 00 70 47 00 bf
+\end{shcode}
+(a) \cc{speed} and \cc{mode} at the beginning of \cc{main}? (b) \cc{ticks} with the correct startup, and with the single loop up to \cc{\_ebss}?
+
+\exer{12. Ticks and interrupts}{\dimmed{added by me}}
+(a) 5~ms tick, at least 42~ms: which $n$? (b) Threshold 5. Critical section of 20~\textmu s from 0; interrupt X at level 6 at 4 (handler 5, then a task of 10, the most urgent); interrupt Y at level 3 at 12 (handler 6). Response time of X and of Y?
+
+\subsection*{Solutions}
+\soln{1}{Release 0: sample 0, age 0, response time 4, yes. 50: tick 40 (n.~2), age 10, response time 6, yes. 100: tick 100 (n.~5), age 0, response time 6, yes. 150: tick 140 (n.~7), age 10, response time \textbf{51}, \textbf{miss}. The fifth one, released at 200, starts not before \textbf{201}.}
+\soln{2}{Overwrite and peek: sample 2 both times, age 10 and then 60. With receive the queue is empty at 100. With send and timeout 0 sample \textbf{0} stays: 1 and 2 are refused.}
+\soln{3}{ON at 20 (60 counts as high), OFF at 25, nothing at 40 and 60, the \cc{ack} at 65 does nothing, ON at 80. At 100 \cc{was\_high} = 0 and \cc{latched} = 1: the alarm stays on, nobody typed \cc{ack}.}
+\soln{4}{ON, then OFF. In the other order only ON: the first \cc{ACK} finds the alarm off and is not remembered.}
+\soln{5}{Deadline at $50 + 20 = 70$, longest wait $20 - 3 = \mathbf{17}$ ticks. Short copy: finishes at 53. Mutex held: free at $45 + 30 = 75$, wait 25, miss (it would finish at 78).}
+\soln{6}{1-slot mailbox, and the tick is read \textbf{after} the peek:}
+\begin{ccode}
+void update_motion(void) {
+    Position p;
+    if (xQueuePeek(positions, &p, 0) != pdPASS) { stop_motion(); return; }
+    if (xTaskGetTickCount() - p.tick > 15) stop_motion();
+    else                                   steer_to(p.mm);
+}
+\end{ccode}
+\soln{7}{\cc{AABBAACCBDACC}. W: A 6, B 5, C 5, D 3 (average 4.75). TA: 11, 8, 9, 4 (average 8). At 4 C arrives and B's quantum ends: first C, then B. The same at 6 with D and A.}
+\soln{8}{(a) $20/(Q+20) \leq 0.04$, $Q + 20 \geq 500$, $Q \geq \mathbf{480}$. (b) $4Q + 5 \cdot 20 \leq 3\,000$, $Q \leq 725$, multiple of 20: \textbf{720}.}
+\soln{9}{\textbf{Five}: P, Q, R, S, and one shared by T and U. P: one wait, starts from \textbf{1} (only one of T and U signals it). S: \textbf{two} waits, starts from 0. Q, R and the shared one: one wait, from 0. P signals Q \emph{and} R; S signals the shared one \textbf{once}.}
+\soln{10}{(a) \cc{AaBbCc}: every send wakes the receiver, which prints before the sender resumes. (b) \cc{abcABC}: the sender sends 1 and 2 and prints a and b, then blocks on 3; when the receiver removes 1 the sender resumes and prints c, and only then A comes out.}
+\soln{11}{(a) \cc{speed} = \cc{0x00002710} = \textbf{10\,000}, \cc{mode} = \textbf{5}. (b) Correct: \textbf{0}. With the single loop: distance 8, flash \cc{0xA38}, \cc{0x1FF} = \textbf{511}.}
+\soln{12}{(a) $\ceil{8.4} + 1 = \mathbf{10}$, between 45 and 50~ms. (b) 0--12 critical section, 12--18 Y, 18--26 the rest of the critical section, 26--31 handler of X, 31--41 its task. Y: \textbf{6}~\textmu s. X: $41 - 4 = \mathbf{37}$~\textmu s.}
+
+\begin{reviewsheet}
+\fsec{Second part: writing the program}
+latest value & 1-slot queue, \cc{xQueueOverwrite} and \cc{xQueuePeek(q, \&x, 0)} \\
+every event & queue with several slots, \cc{xQueueSend} and \cc{xQueueReceive} with \cc{portMAX\_DELAY} \\
+periodic & \cc{release} = 0 if the text says so, then \cc{xTaskDelayUntil(\&release, P)} \\
+same tick & the task that must run first has the higher priority \\
+state & a single owner; the others send events \\
+crossing & \cc{high \&\& !was\_high}, then \cc{was\_high = high} \\
+mutex & take, copy, give; then the slow work \\
+creation & \cc{xTaskCreate(f, "name", 512, NULL, prio, NULL)}, stack in \textbf{words} \\
+\fseg{First part: the calculations of the mock exam}
+round robin & first the arriving task, then the one whose quantum ended \\
+quantum & $S/(Q+S) \leq$ overhead; $(n-1)Q + nS \leq$ wait \\
+semaphores & one of the two: 1 shared. Both: 1 each. The first of the cycle starts with as many tokens as its waits \\
+full queue & if the low task removes an item, the high one starts \textbf{before} the print \\
+\cc{.data} & RAM $-$ \cc{\_sdata} + \cc{\_sidata}, 4 bytes in reverse \\
+\cc{.bss} & 0; if the copy goes up to \cc{\_ebss}, the bytes after \cc{.data} \\
+at least $T$ & $n = \lceil T/\text{tick} \rceil + 1$ \\
+interrupts & 0--4 at once; 5--7 pending until the end of the critical section; deferred: until the end of the task \\
+\end{reviewsheet}
+\end{compact}

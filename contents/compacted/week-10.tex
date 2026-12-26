@@ -1,0 +1,389 @@
+\begin{compact}{10}
+\chapter{Time and interrupts in an RTOS}
+
+In week 3 the handlers worked without blocked tasks; in weeks 8 and 9 the blocked tasks were woken only by other tasks. Here the two things meet: \textbf{an interrupt wakes a task}. Three parts: (1) the calculations on timers, tick and latency, and who may call the kernel; (2) the handler + task structure; (3) software timers and tickless idle. In class the prof said that interrupts and timers are \textbf{certain} in a question of the first part.
+
+\section{Hardware timers}
+\srcnote{week 10 notes, ``A hardware timer'', ``The timers of this board'', ``The prescaler''}
+
+A \textbf{timer} is a counter driven by the clock: it counts without using the CPU, reaches 0 and raises an interrupt.
+\begin{itemize}
+\item \textbf{One-shot}: counts once and stops. \textbf{Periodic} (auto-reload): at 0 it reloads the initial value and starts again.
+\item \textbf{Compare}: on some boards a threshold warns before 0. Ours does not have it: use a shorter one-shot.
+\end{itemize}
+\begin{center}\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+& \textbf{TIMER0, TIMER1} & \textbf{dual timer} & \textbf{SysTick} \\
+\midrule
+width & 32 bits & 16 or 32 bits & 24 bits \\
+prescaler & none & $\div 1$, $\div 16$, $\div 256$ & none \\
+one-shot & no & yes & no \\
+IRQ & 8, 9 & 10 & exception 15 \\
+use & application & application & the kernel tick \\
+\bottomrule
+\end{tabular}
+\end{center}
+The \textbf{prescaler} divides the clock before the counter: with $\div 16$ the counter moves every 16 cycles. You gain \textbf{range} and lose \textbf{resolution}. With a 25~MHz clock one cycle lasts \textbf{40~ns}:
+\begin{center}\small
+\begin{tabular}{@{}cccc@{}}
+\toprule
+\textbf{prescaler} & \textbf{one count} & \textbf{16-bit maximum} & \textbf{32-bit maximum} \\
+\midrule
+$\div 1$ & 40 ns & 2.62 ms & 171.8 s \\
+$\div 16$ & 640 ns & 41.9 ms & 45.8 min \\
+$\div 256$ & 10.24 \textmu s & 671 ms & 12.2 h \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{pitfallbox}[Watch out for the numbers said in class]
+In class the prof said 14~ns per cycle and 161.8~s: they are wrong. At 25~MHz a cycle is $1/25\,000\,000 = 40$~ns, as in the slides (notes, remark in ``The prescaler'').
+\end{pitfallbox}
+
+\section{Computing the reload value}
+\srcnote{week 10 notes, ``How we solve a calculation'' -- ``Try it on paper: timers''; week 10 self-assessment, 1, 2, 15}
+
+\begin{rulebox}[The formula]
+\[ \text{period} = \frac{(RELOAD + 1) \cdot \text{prescaler}}{\text{clock}} \]
+\[ \text{counts} = \frac{\text{period} \cdot \text{clock}}{\text{prescaler}} \qquad\qquad RELOAD = \text{counts} - 1 \]
+The $+1$ is there because the counter also goes through \textbf{0}. In the dual timer the register is called \cc{LOAD}.
+\end{rulebox}
+\compactfig[0.75]{w10-reload-plus-one.png}{With RELOAD = 3 the counter takes the values 3, 2, 1, 0: four values per period.}
+\begin{rulebox}[Method in 4 steps (at the exam the steps count, not only the number)]
+\begin{enumerate}
+\item \textbf{Formula}, with the data converted to \textbf{seconds and hertz}.
+\item \textbf{Substitute}. With a prescaler try from the \textbf{smallest}: the first one that fits wins (finer step, smaller error). 16-bit limit: \textbf{65\,536 counts}.
+\item \textbf{Check}: does it fit in the counter? Did you round? Then compute the real period.
+\item \textbf{Answer} with a sentence and the unit.
+\end{enumerate}
+\end{rulebox}
+\textbf{Example 1}: TIMER0 every 50~ms. $0.050 \cdot 25\,000\,000 = 1\,250\,000$ counts, so RELOAD = \textbf{1\,249\,999}. It needs 21 bits: it does not fit in 16 bits, it does in 32.
+
+\textbf{Example 2}: 16-bit dual timer every 100~ms.
+\begin{center}\small
+\begin{tabular}{@{}clr@{}}
+\toprule
+$\div 1$ & 2\,500\,000 counts & too many \\
+$\div 16$ & 156\,250 & too many \\
+$\div 256$ & 9\,765.6 $\to$ \textbf{9\,766} & fits: LOAD = \textbf{9\,765} \\
+\bottomrule
+\end{tabular}
+\end{center}
+Real period: $9\,766 \cdot 256 / 25\,000\,000 = 100.004$~ms, 4~\textmu s more.
+
+\textbf{Example 3, the catch}: 16-bit dual timer every 1~s. With $\div 256$ you need 97\,656 counts, more than 65\,536: \textbf{there is no solution}. Use 32 bits, or a software counter (10 interrupts of 100~ms). An ``impossible'' answer with its reason is a right answer.
+
+\textbf{The maximum period} is obtained with all the counts and the largest prescaler: $65\,536 \cdot 256 / 25\,000\,000 = 671$~ms. For SysTick: $2^{24} / 25\,000\,000 = 671$~ms, the same, because $2^{16} \cdot 2^8 = 2^{24}$.
+
+\section{Choosing the tick}
+\srcnote{week 10 notes, ``The tick rate: resolution against overhead'', ``How long does vTaskDelay(n) sleep?''; week 10 self-assessment, 3, 17}
+
+Here \cc{configTICK\_RATE\_HZ} = 100: one tick = 10~ms.
+\begin{itemize}
+\item \textbf{Short tick}: better resolution and less jitter, but more overhead. \textbf{Long tick}: the opposite.
+\item \textbf{CPU used by the tick = handler time $\times$ tick frequency.} With 5~\textmu s: 0.05\% at 100~Hz, 0.5\% at 1~kHz, 5\% at 10~kHz, \textbf{50\%} at 100~kHz.
+\item \textbf{Rule}: the \textbf{slowest} tick that gives the required resolution, and a \textbf{hardware timer} for times below a few ticks.
+\end{itemize}
+\begin{rulebox}[How long does \cc{vTaskDelay(n)} sleep?]
+Between $n-1$ and $n$ ticks, because it does not know at which point of the tick it was called. To sleep \textbf{at least} $T$:
+\[ n = \ceil{T / \text{tick}} + 1 \]
+At least 30~ms with a 10~ms tick: $n = 4$ (between 30 and 40~ms). At least 25~ms: $\ceil{2.5} + 1 = 4$.
+\end{rulebox}
+
+\section{Interrupt latency}
+\srcnote{week 10 notes, ``Interrupt latency''; week 10 self-assessment, 4, 16}
+
+\textbf{Latency}: the time from the event in the device to the \textbf{first line of the handler}. When the work is deferred to a task, the time to the first line of the \textbf{task} matters too.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L l@{}}
+\toprule
+\textbf{part} & \textbf{what it is} & \textbf{who controls it} \\
+\midrule
+masked time & interrupts masked by the kernel, or a more urgent handler running; in the worst case the \textbf{longest} critical section & the programmer \\
+hardware entry & saving 8 registers and reading the vector: \textbf{12 cycles} & nobody, it is fixed \\
+handler & the code you wrote & the programmer \\
+context switch & the move to the woken task & the kernel \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\compactfig[1]{w10-latency.png}{With 500 + 12 + 200 + 100 cycles: 512 cycles to the handler (20.48 \textmu s), 812 to the task (32.48 \textmu s).}
+\begin{rulebox}[The two calculations]
+To the \textbf{handler} = masked + entry. To the \textbf{task} = masked + entry + handler + switch. Add in \textbf{cycles}, then multiply by 40~ns.
+\end{rulebox}
+
+\section{Deferred interrupt processing}
+\srcnote{week 10 notes, ``Deferred interrupt processing'', ``Calling the kernel from a handler''}
+
+A long handler stops all the tasks and the interrupts of equal or lower level, and \textbf{the scheduler does not control it}. Solution: the handler does only what cannot wait (clears the interrupt, takes the data, wakes a task) and \textbf{a task does the work}. The task has a priority, can block, can be preempted, and enters the \textbf{schedulability analysis}.
+\compactfig[0.95]{w10-deferred.png}{Top, all the work in the handler: the second interrupt waits. Bottom, the handler is short and the work belongs to P.}
+
+\textbf{Why the \cc{FromISR} versions are needed}: \cc{xQueueSend} may block if the queue is full, but a handler \textbf{is not a task} and cannot sleep: the whole system would stop.
+\begin{center}\footnotesize
+\begin{tabular}{@{}l@{\hspace{8pt}}l@{}}
+\toprule
+\textbf{from a task} & \textbf{from a handler} \\
+\midrule
+\cc{xQueueSend(q, \&item, timeout)} & \cc{xQueueSendFromISR(q, \&item, \&woken)} \\
+\cc{xSemaphoreGive(s)} & \cc{xSemaphoreGiveFromISR(s, \&woken)} \\
+\cc{xTaskNotifyGive(task)} & \cc{vTaskNotifyGiveFromISR(task, \&woken)} \\
+\cc{xStreamBufferSend(b, \&c, 1, t)} & \cc{xStreamBufferSendFromISR(b, \&c, 1, \&woken)} \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{enumerate}
+\item \textbf{It never blocks}: no timeout, it succeeds at once or returns an error.
+\item \textbf{It tells whether it woke somebody}: \cc{woken} becomes \cc{pdTRUE} if a task \textbf{more urgent than the interrupted one} is now ready.
+\end{enumerate}
+\compactfig[0.95]{w10-yield.png}{Without the yield P waits for the next tick, up to 10 ms. With \cc{portYIELD\_FROM\_ISR(woken)} it starts right after the handler.}
+\begin{pitfallbox}
+A \textbf{mutex} is never used from a handler, not even with \cc{FromISR}: it has an owner and inheritance, which make sense only for tasks. In class it was in the list; this clarification of the notes holds (remark in ``Calling the kernel from a handler''). And if you use the wrong version you often \textbf{see no error}: the system breaks rarely and far from the cause.
+\end{pitfallbox}
+
+\section{Which interrupts may call the kernel}
+\srcnote{week 10 notes, ``Why not every interrupt may call the kernel'' -- ``Choosing the priority level''; week 10 self-assessment, 5, 6}
+
+The kernel modifies its lists in critical sections. If an unmasked interrupt arrives in the middle and modifies the same list, the list breaks. So the kernel \textbf{masks} the interrupts that may call it and lets the others through, but those must never call it. The threshold is \cc{configMAX\_SYSCALL\_INTERRUPT\_PRIORITY} = 191 = \cc{0xBF} = \textbf{level 5}: only the \textbf{3 high bits} count, and a \textbf{lower} number \textbf{is more urgent}.
+\compactfig[1]{w10-nvic-levels.png}{The eight levels. Priority = level $\times$ 32: level 6 is written \cc{0xC0}.}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\textbf{levels} & \textbf{\cc{FromISR}?} & \textbf{effect} \\
+\midrule
+0--4 & \textbf{never} & never masked by the kernel: small and constant latency \\
+5--6 & yes & they wait for the critical sections of the kernel \\
+7 & legal, not used & it is the level of the tick and PendSV: you could not preempt them \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{rulebox}[Choosing the level: two questions]
+\begin{enumerate}
+\item Does the handler \textbf{call the kernel}? Yes: level 5 or 6.
+\item If not: is it so urgent that it \textbf{cannot wait} for a critical section? Yes: 0--4. No: 5 or 6 is fine.
+\end{enumerate}
+The \textbf{default priority is 0}, the most urgent: always set it, \textbf{before} enabling the interrupt.
+\end{rulebox}
+\textbf{PRIMASK or BASEPRI?} \cc{irq\_save} of week 3 uses \textbf{PRIMASK}: 1 bit, it masks \textbf{all}. \cc{taskENTER\_CRITICAL()} in FreeRTOS uses \textbf{BASEPRI}: a \textbf{threshold}, it masks levels 5, 6 and 7 and lets 0--4 run.
+
+\section{The handler and task pair}
+\srcnote{week 10 notes, ``A handler in an RTOS'' -- ``What you see: timerisr''; week 10 self-assessment, 7--9}
+
+\compactfig[1]{w10-templates.png}{The template to know by heart. The two halves must use the same object: Send with Receive, Give with Take.}
+\begin{ccode}
+void TIMER0_Handler(void) {                    /* every 50 ms, level 6 */
+    BaseType_t woken = pdFALSE;                /* 1. nobody to wake */
+    CMSDK_TIMER0->INTSTATUS = 1;               /* 2. clear the interrupt */
+    vTaskNotifyGiveFromISR(xProcessing, &woken);  /* 3. wake the task */
+    portYIELD_FROM_ISR(woken);                 /* 4. switch, se serve */
+}
+
+static void vProcessing(void *pvParameters) {
+    nvic_set_priority(TIMER0_IRQn, IRQ_PRIO_LEGAL);  /* BEFORE enabling */
+    nvic_enable(TIMER0_IRQn);
+    timer0_start(1249999);
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);     /* normal version */
+        /* the work, at the priority of this task */
+    }
+}
+\end{ccode}
+\begin{itemize}
+\item \textbf{Step 2}: if you do not clear the bit in the device, the interrupt starts again as soon as the handler returns, forever.
+\item \textbf{The vector table} (\cc{bsp/startup.c}) is a C array: IRQ $n$ is at word $16 + n$. The names are \textbf{weak}: if you do not write \cc{TIMER0\_Handler}, \cc{Default\_Handler} is used.
+\item \textbf{The trace} shows \cc{T 5 B P} and then \cc{T 5 P B}: P runs in the \textbf{same tick} as the interrupt. The handler does not appear, because the trace records tasks. A \cc{Timer} task that you did not create appears: it is the one of the software timers.
+\end{itemize}
+\textbf{UART: passing a byte}. Same structure, with a \textbf{stream buffer} (a queue of bytes, a single writer and a single reader):
+\begin{ccode}
+while (CMSDK_UART0->STATE & UART_STATE_RXBF) {     /* while there are bytes */
+    char c = (char)CMSDK_UART0->DATA;
+    xStreamBufferSendFromISR(xBytes, &c, 1, &woken);
+}
+\end{ccode}
+\cc{while} and not \cc{if}, because \textbf{more bytes} may arrive during the handler. The task waits with \cc{xStreamBufferReceive(xBytes, \&c, 1, portMAX\_DELAY)}. Compared with the \textbf{polling} of week 3 (\cc{uart\_getc\_polled} in a loop), the task sleeps: it uses no CPU and answers at once.
+
+\section{Inside the kernel: who does the switch}
+\srcnote{week 10 notes, ``Try it: an illegal priority'', ``What the kernel does at an interrupt'', ``Reading the kernel''; week 10 self-assessment, 8, 10}
+
+\begin{itemize}
+\item \textbf{\cc{portYIELD\_FROM\_ISR}} does not switch: it makes \textbf{PendSV pending}. PendSV is at the lowest level (7), so it runs \textbf{after all the handlers have finished}, and switches without going back through the interrupted task.
+\item \textbf{\cc{xPortSysTickHandler}} (the tick, level 7): it sets BASEPRI and then calls \cc{xTaskIncrementTick()} (tick + 1, wakes the tasks whose delay has expired) and, if needed, makes PendSV pending.
+\item \textbf{\cc{vPortValidateInterruptPriority}}, called by every \cc{FromISR}, reads from IPSR which interrupt is running, reads its priority from the NVIC and does a \cc{configASSERT} that it is not more urgent than \cc{0xA0}. With \cc{0x20} the program stops at the first call, at \cc{port.c:742}.
+\end{itemize}
+\textbf{Why is it better to stop?} Without the check the program seems to work, until one day the interrupt arrives in the middle of a kernel list: a rare bug, far from its cause.
+
+\section{Software timers}
+\srcnote{week 10 notes, ``Why software timers'' -- ``The software timer functions''; week 10 self-assessment, 11}
+
+Boards have few hardware timers. A \textbf{software timer} is a kernel object that says ``call this function in $n$ ticks'': you can have as many as memory allows, with a resolution of \textbf{one tick}.
+\compactfig[1]{w10-timer-service.png}{Your tasks put commands in a queue. The timer service task executes them and calls the callbacks, one after the other.}
+\begin{itemize}
+\item \textbf{Timer service task} (\cc{"Timer"}): the kernel creates it if \cc{configUSE\_TIMERS} is 1, with priority \cc{configTIMER\_TASK\_PRIORITY} (3 here). It keeps the active timers sorted by expiry time and sleeps until the first one.
+\item \textbf{The callback runs in that task}, not in an interrupt: it can use the normal API, but \textbf{it must never block}.
+\item \textbf{Start, reset and stop are commands}: the call returns when the command is \textbf{in the queue}, not when the timer starts. \cc{xTimerCreate} instead only allocates the object.
+\end{itemize}
+\begin{ccode}
+static void vBlinkCallback(TimerHandle_t xTimer) { FPGAIO_LED ^= 1; }
+
+xBlink   = xTimerCreate("Blink",   100, pdTRUE,  NULL, vBlinkCallback);
+xTimeout = xTimerCreate("Timeout", 300, pdFALSE, NULL, vTimeoutCallback);
+         /* name, period in ticks, auto-reload or one-shot, id, callback */
+xTimerStart(xBlink, 0);              /* 0: do not wait if the queue is full */
+xTimerReset(xTimeout, portMAX_DELAY);     /* restarts from now */
+\end{ccode}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}L L L@{}}
+\toprule
+& \textbf{hardware timer} & \textbf{software timer} \\
+\midrule
+how many & few, fixed & as many as you want \\
+resolution & 40 ns -- 10 \textmu s & one tick (10 ms) \\
+at expiry & an interrupt, then the handler & the timer task calls the callback \\
+delays & only the latency & also more urgent tasks and other callbacks \\
+API allowed & \cc{FromISR} only & the normal one, without blocking \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{The timeout, and the callback that blocks}
+\srcnote{week 10 notes, ``A timeout is a one-shot timer that you reset'', ``Reading the output'', ``Try it: a callback that blocks''; week 10 self-assessment, 12, 13}
+
+\begin{rulebox}[Timeout = one-shot + reset]
+``If nothing happens for 3~s, do something'': a one-shot of 300 ticks, and \cc{xTimerReset} at every event. The new expiry is \textbf{time of the reset + period}; the old one is forgotten. After it has fired, a reset \textbf{starts it again}.
+\end{rulebox}
+\compactfig[0.95]{w10-swtimers.png}{Without keys the timeout fires at 300. With keys at 100, 200 and 300 it fires only once, at 600.}
+\textbf{\cc{DEMO=blocking}}: the callback of Blink ends with \cc{vTaskDelay(100)}. At 100 the \textbf{timer task} falls asleep, and with it \textbf{all} the timers. The beats of 120, 160 and 200 all come out together at 200. The keyboard task instead is on time, because it does not depend on the timer task. The kernel \textbf{reports nothing}.
+\begin{pitfallbox}
+If the solution you have in mind must \textbf{wait} inside a callback, it is the wrong way. The callback gives a token (\cc{xTaskNotifyGive}) and a task does the long work, as with a handler.
+\end{pitfallbox}
+
+\section{Low power and tickless idle}
+\srcnote{week 10 notes, ``Low-power modes'' -- ``Try it: switch tickless idle on''; week 10 self-assessment, 14}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L l@{}}
+\toprule
+\textbf{mode} & \textbf{what is switched off} & \textbf{what wakes it up} & \textbf{wake-up} \\
+\midrule
+sleep & the CPU clock & any interrupt & a few cycles \\
+deep sleep & almost all the other clocks too & few sources: low-power timer, pins & \textmu s -- ms \\
+standby & the memory too (contents lost) & pins, real-time clock & like a reset \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\cc{wfi} (\emph{wait for interrupt}) stops the CPU until the next interrupt. But the tick wakes it 100 times per second even if everybody sleeps. With \textbf{tickless idle} (\cc{configUSE\_TICKLESS\_IDLE} = 1), when no task is ready:
+\begin{enumerate}
+\item the \textbf{idle task} computes for how many ticks nothing will happen (at least 2);
+\item the port stops the tick and programs SysTick for \textbf{a single} far-away interrupt;
+\item the CPU sleeps with \cc{wfi}, until SysTick or another interrupt arrives;
+\item at the wake-up the port \textbf{adds the skipped ticks} (\cc{vTaskStepTick}) and restores the normal tick.
+\end{enumerate}
+\compactfig[0.9]{w10-tickless.png}{200 ticks of sleep: 200 interrupts with the normal kernel, 3 with tickless. The tick count grows by 200 in both.}
+\textbf{Why 3 and not 1?} SysTick has 24 bits and one tick is 250\,000 counts: at most $\lfloor 2^{24} / 250\,000 \rfloor = \mathbf{67}$ ticks per sleep. $200 / 67 = 2.99$, so 3 sleeps (67 + 67 + 66), one per interrupt. If the tasks use 100\% of the CPU nothing is gained.
+
+\section{True or false}
+\begin{truefalse}
+1 & For 1000 counts you write RELOAD = 1000. & \textbf{False}: 999, the 0 counts. \\
+2 & A larger prescaler improves the resolution. & \textbf{False}: it lengthens the period and makes the step coarser. \\
+3 & You choose the smallest prescaler that fits. & \textbf{True}. \\
+4 & \cc{vTaskDelay(3)} sleeps at least 30 ms (10 ms tick). & \textbf{False}: between 20 and 30 ms. \\
+5 & The hardware entry gets shorter with better code. & \textbf{False}: 12 fixed cycles. \\
+6 & A handler can call \cc{xQueueSend} with timeout 0. & \textbf{False}: only \cc{xQueueSendFromISR}. \\
+7 & Level 2 is more urgent than level 5. & \textbf{True}. \\
+8 & An interrupt at level 3 can use the \cc{FromISR} functions. & \textbf{False}: it is above the threshold. \\
+9 & BASEPRI masks all the interrupts. & \textbf{False}: that is PRIMASK. \\
+10 & \cc{portYIELD\_FROM\_ISR} does the context switch at once. & \textbf{False}: it makes PendSV pending. \\
+11 & The callback of a software timer runs in an interrupt. & \textbf{False}: in the timer service task. \\
+12 & \cc{xTimerCreate} starts the timer. & \textbf{False}: \cc{xTimerStart} is needed. \\
+13 & When \cc{xTimerStart} returns, the timer has started. & \textbf{False}: the command is in the queue. \\
+14 & With tickless idle the skipped ticks are lost. & \textbf{False}: the port adds them. \\
+15 & A callback can call \cc{console\_print}. & \textbf{True}: it is in a task. \\
+\end{truefalse}
+
+\section{Open questions}
+\qa{1. What is a prescaler, and what does it cost?}{A small counter between the clock and the timer: it divides the clock, so the timer counts more slowly. The same number of bits reaches a longer period, but each step is longer, so the resolution is worse.}
+\qa{2. How do you choose the tick rate?}{A faster tick gives better resolution and less jitter, but its overhead is the handler time multiplied by the rate. Choose the slowest tick that gives the resolution you need, and use a hardware timer for anything shorter than a few ticks.}
+\qa{3. What is interrupt latency made of?}{The time the interrupt is masked, which in the worst case is the longest critical section, plus the hardware entry, 12 cycles on the Cortex-M3. To reach the woken task, add the length of the handler and the context switch.}
+\qa{4. What is deferred interrupt processing, and why is it a good idea?}{The handler only clears the interrupt, takes the data and wakes a task; the task does the work. The handler stays short, so other interrupts do not wait, and the work has a priority, can be preempted and is part of the schedulability analysis.}
+\qa{5. Why do the FromISR functions exist?}{A handler is not a task, so it cannot block. The FromISR functions never wait: they succeed or fail at once. They also report, in the last parameter, whether they woke a task more urgent than the interrupted one, so the handler can ask for a switch.}
+\qa{6. Why must very urgent interrupts not call the kernel?}{FreeRTOS masks only the interrupts at its limit or below, with BASEPRI. More urgent interrupts are never masked, so they could arrive while the kernel is changing a list; calling the kernel there would corrupt it.}
+\qa{7. What are the main rules for an interrupt handler in FreeRTOS?}{A legal priority, set before enabling the interrupt. Clear the interrupt in the device first. Use only FromISR functions. At the end, portYIELD\_FROM\_ISR with the woken flag. Keep it short.}
+\qa{8. Compare a hardware timer and a software timer.}{A hardware timer is precise and raises an interrupt, but there are only a few. Software timers are as many as the memory allows, but their resolution is one tick and they can be delayed, because their callbacks run in one task, the timer service task.}
+\qa{9. Why must a timer callback never block?}{All callbacks run in the timer service task, one after the other. If one blocks, that task sleeps, and every other timer is late.}
+\qa{10. What is tickless idle?}{When all tasks sleep, the kernel stops the periodic tick, programs one interrupt for the next event and puts the CPU to sleep. When it wakes, it adds the skipped ticks to the tick count. It saves energy because the CPU is not woken at every tick.}
+
+\section{Exercises}
+Clock 25~MHz (40~ns per cycle) and 10~ms tick, unless stated otherwise.
+
+\exer{1. RELOAD}{week 10 self-assessment, 1}
+TIMER0 every 2~ms: which RELOAD? A colleague writes 50\,000: how wrong is the period, and after 1\,000 periods?
+
+\exer{2. Prescaler}{week 10 self-assessment, 2 and 15; the third one \dimmed{added by me}}
+16-bit dual timer: prescaler, LOAD and real period for (a) 30~ms, (b) 50~ms, (c) 5~ms.
+
+\exer{3. Another board}{\dimmed{added by me}}
+Clock 16~MHz, 16-bit timer, prescaler 64. (a) LOAD for 10~ms. (b) Maximum period.
+
+\exer{4. Tick or hardware timer?}{week 10 self-assessment, 3}
+You need a timeout of 3~ms $\pm$ 1~ms. The tick handler lasts 4~\textmu s. (a) Is a \cc{vTaskDelay} at 100~Hz enough? (b) How much does a 10~kHz tick cost? (c) What do you propose?
+
+\exer{5. Latency}{week 10 self-assessment, 4}
+Longest critical section 250 cycles, entry 12, handler 175, switch 113. Latency to the handler and to the task? What can the programmer reduce?
+
+\exer{6. Sleeping at least $T$}{week 10 self-assessment, 17}
+A task must sleep at least 45~ms: which $n$ with a 10~ms tick? And with a 1~ms tick?
+
+\exer{7. Who may call the kernel?}{week 10 self-assessment, 5}
+Threshold 191, 3 priority bits. For each byte, level and answer: \cc{0x00}, \cc{0x40}, \cc{0xA0}, \cc{0xC0}, \cc{0xE0}.
+
+\exer{8. Find the three errors}{week 10 self-assessment, 7}
+\begin{ccode}
+void TIMER0_Handler(void) {        /* enabled only with nvic_enable(...) */
+    CMSDK_TIMER0->INTSTATUS = 1;
+    xSemaphoreTake(xLock, portMAX_DELAY);
+    shared_count++;
+    xSemaphoreGive(xLock);
+    xTaskNotifyGive(xProcessing);
+}
+\end{ccode}
+
+\exer{9. The timeout}{week 10 self-assessment, 13; (c) \dimmed{added by me}}
+One-shot of 300 ticks, started at 0. When does it fire if the resets arrive at (a) 100, 200, 300; (b) 100, 200, 550; (c) 250, 500, 900?
+
+\exer{10. Tickless}{week 10 self-assessment, 14; (b) \dimmed{added by me}}
+(a) How many tick interrupts in a sleep of 5~s? (b) With a 1~kHz tick, how many ticks at most per sleep, and how many interrupts in 2~s?
+
+\subsection*{Solutions}
+\soln{1}{$0.002 \cdot 25\,000\,000 = 50\,000$ counts, RELOAD = \textbf{49\,999}. With 50\,000 the counts are 50\,001: 40~ns more per period, 40~\textmu s after 1\,000 periods.}
+\soln{2}{(a) $\div 1$: 750\,000, no. $\div 16$: 46\,875, fits: LOAD = \textbf{46\,874}, exact. (b) $\div 16$: 78\,125, no. $\div 256$: 4\,882.8 $\to$ 4\,883, LOAD = \textbf{4\,882}, real 50.00192~ms. (c) $\div 1$: 125\,000, no. $\div 16$: 7\,812.5 $\to$ 7\,813, LOAD = \textbf{7\,812}, real 5.00032~ms.}
+\soln{3}{(a) $0.010 \cdot 16\,000\,000 / 64 = 2\,500$ counts, LOAD = \textbf{2\,499}. (b) $65\,536 \cdot 64 / 16\,000\,000 = 262.1$~ms.}
+\soln{4}{(a) No: \cc{vTaskDelay(1)} sleeps between 0 and 10~ms, \cc{vTaskDelay(2)} between 10 and 20. (b) $4\,\mu s \cdot 10\,000 = 4\%$ of the CPU, always (at 100~Hz 0.04\%). (c) Tick at 100~Hz and TIMER0 with RELOAD = $0.003 \cdot 25\,000\,000 - 1 = \mathbf{74\,999}$, whose handler wakes the task.}
+\soln{5}{Handler: $262$ cycles = \textbf{10.48~\textmu s}. Task: $550$ cycles = \textbf{22~\textmu s}. The masked time (shorter critical sections) and the handler (by deferring the work) can be reduced.}
+\soln{6}{$\ceil{4.5} + 1 = \mathbf{6}$ (between 50 and 60~ms). With 1~ms: $45 + 1 = \mathbf{46}$.}
+\soln{7}{\cc{0x00} level 0 no; \cc{0x40} level 2 no; \cc{0xA0} level 5 yes, it is the threshold; \cc{0xC0} level 6 yes; \cc{0xE0} level 7 yes, but it cannot preempt the tick.}
+\soln{8}{(1) No priority set: it is 0, illegal. (2) \cc{xSemaphoreTake} may block, and a handler does not sleep: the task updates the shared data. (3) Two calls are missing: \cc{vTaskNotifyGiveFromISR(xProcessing, \&woken)} and \cc{portYIELD\_FROM\_ISR(woken)}.}
+\soln{9}{(a) At \textbf{600}. (b) At \textbf{500} (200 + 300, before the third reset), then the reset at 550 restarts it: \textbf{850}. (c) The reset at 250 moves the expiry to 550, the one at 500 to \textbf{800}: it fires. The reset at 900 restarts it: \textbf{1200}.}
+\soln{10}{(a) $500 / 67 = 7.5$: \textbf{8}. (b) One tick is 25\,000 counts: $2^{24} / 25\,000 = 671$ ticks. $2\,000 / 671 = 2.98$: \textbf{3}. The longest sleep is still 671~ms: it depends on SysTick, not on the tick.}
+
+\begin{reviewsheet}
+\fsec{Calculations (25 MHz: one cycle = 40 ns)}
+RELOAD & $\text{period} \cdot \text{clock} / \text{prescaler} - 1$. Smallest prescaler that fits; 16 bits = 65\,536 counts \\
+maximum period & $2^{\text{bits}} \cdot \text{prescaler} / \text{clock}$. SysTick (24 bits): 671 ms \\
+tick overhead & handler time $\times$ frequency \\
+\cc{vTaskDelay(n)} & between $n-1$ and $n$ ticks. At least $T$: $n = \lceil T/\text{tick} \rceil + 1$ \\
+latency & handler = masked + 12 cycles; task = + handler + switch \\
+tickless & at most 67 ticks per sleep; interrupts = $\lceil \text{ticks}/67 \rceil$ \\
+\fseg{Interrupts and kernel}
+levels 0--4 & never masked, \textbf{never} call the kernel \\
+levels 5--6 & can use the \cc{FromISR} functions. \cc{0xA0}, \cc{0xC0} = level $\times$ 32 \\
+level 7 & tick and PendSV \\
+default & 0, the most urgent: set the priority \textbf{before} enabling \\
+PRIMASK, BASEPRI & masks everything; masks from the threshold down \\
+\fseg{Handler}
+the four lines & \cc{woken = pdFALSE}; clear the device; \cc{...FromISR(..., \&woken)}; \cc{portYIELD\_FROM\_ISR(woken)} \\
+\cc{FromISR} & never blocks; tells whether it woke a more urgent task \\
+switch & done by PendSV, after all the handlers have finished \\
+\fseg{Software timers}
+where it runs & callback in the timer service task: normal API, \textbf{never block} \\
+start, reset, stop & commands in a queue; \cc{xTimerCreate} does not start it \\
+timeout & one-shot + reset: expiry = last reset + period \\
+\end{reviewsheet}
+\end{compact}

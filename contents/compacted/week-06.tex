@@ -1,0 +1,726 @@
+\begin{compact}{6}
+\chapter{Scheduling, part 2}
+
+
+Week 5 stopped at \emph{timeline scheduling}: the order is decided offline and you draw the whole Gantt chart. Here the scheduler decides \textbf{at run time}. There are three questions: \textbf{who} has the highest priority, \textbf{how to prove} in advance that every deadline is met, and what to do with \textbf{non-periodic} work. It is theory only: no new code.
+
+\section{The chapter in one table}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L l@{}}
+\toprule
+\textbf{algorithm} & \textbf{who runs} & \textbf{how I know it works} \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Periodic tasks}} \\
+RM & shortest period; \textbf{fixed} priority & $U \le \Ulub(n)$ is enough; if not, RTA (exact) \\
+EDF & earliest absolute deadline; \textbf{dynamic} priority & $U \le 1$ (exact) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{One-shot jobs}} \\
+Jackson (EDD) & all at 0: deadline order, no preemption & $\Lmax \le 0$ (optimal) \\
+Horn & any arrivals: earliest absolute deadline, with preemption & $\Lmax \le 0$ (optimal) \\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Periodic (RM) + aperiodic}} \\
+background & aperiodic jobs only when the CPU is idle & RM test on the periodic tasks only \\
+polling server & a task ($C_s$, $T_s$) that \textbf{loses} its budget if the queue is empty & $P \le \frac{2}{U_s+1}$ (sufficient) \\
+deferrable server & like polling, but it \textbf{keeps} the budget & $P \le \frac{U_s+2}{2U_s+1}$ (sufficient) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+For the servers $P = \prod (U_i + 1)$, computed on the periodic tasks only.
+
+\needspace{20\baselineskip}
+\section{Rules of the game}
+\srcnote{\texttt{Exam.md}, ``Scheduling exercises''; week 6 notes, ``From week 5: what we use today'' and ``How to solve an exam scheduling exercise''}
+
+\subsection*{Model and notation}
+\textbf{Periodic} and \textbf{independent} tasks, \textbf{one} CPU, preemption allowed, negligible overhead, time in whole units, phase 0 unless stated otherwise.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+$C$, $T$, $D$ & WCET, period, relative deadline. For the periodic tasks in this course $D = T$, always \\
+$a$, $f$ & release (or arrival) and finish of the job \\
+$d = a + D$ & \textbf{absolute} deadline; for a periodic task it is the next release \\
+$R = f - a$ & response time: deadline met if $R \le D$ \\
+$L = f - d$ & lateness: negative = early, positive = late \\
+$U = \sum C_i/T_i$ & utilisation: with $U > 1$ \textbf{no} algorithm meets all the deadlines \\
+$H = \mathrm{LCM}(T_i)$ & hyperperiod: after $H$ the schedule repeats \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Slot $t$ goes from $t$ to $t+1$: a task running in slots 3, 4 and 5 finishes at \textbf{6}. A periodic task is written in upper case (A), an aperiodic one served in background or by a server in lower case (a).
+
+\subsection*{The conventions that decide a slot}
+\begin{rulebox}[Conventions from Exam.md]
+\begin{enumerate}
+\item \textbf{Ties} in priority or deadline: the running task keeps the CPU. If none of the tied tasks is running, the lowest letter wins.
+\item \textbf{RM, same period}: the lowest letter has the highest priority.
+\item \textbf{Server}: RM priority from its $T_s$. With the same period as a task it loses the tie, as if it had the highest letter; but if it is \emph{already} running, it keeps the CPU.
+\item \textbf{Polling server}: it loses its budget if at its activation ($0, T_s, 2T_s, \dots$) no aperiodic job is in the queue, and as soon as the queue becomes empty.
+\item \textbf{Deferrable server}: it keeps its budget until the end of the period; at the start of every period the budget goes back to $C_s$, without accumulating.
+\item \textbf{Aperiodic jobs}: first come, first served; for equal arrivals, the lowest letter.
+\item A late job \textbf{keeps running} to the end. Only the \textbf{first} missed deadline is reported.
+\item In RTA, if $R$ exceeds $D$, you report the \textbf{first value above} $D$.
+\end{enumerate}
+\end{rulebox}
+
+\subsection*{The method, always the same}
+\begin{enumerate}
+\item \textbf{Read}: which algorithm, which data, which keys the text asks for, which horizon ($H$ for periodic tasks, the end of the last job for one-shot jobs, the given one for mixed sets).
+\item \textbf{Tests first}: $U$, then the test of the algorithm. With $U > 1$ you already have the answer, and you draw only if the Gantt is asked for. For one-shot jobs compute all the $d = a + D$.
+\item \textbf{Write the priority order} once (RM, Jackson), or the $d$ of each job as it arrives (EDF, Horn).
+\item \textbf{Draw}: mark an arrow at every release, then go from one event to the next. The events are releases, arrivals, job completions, server period starts and budget exhaustion. Between two events nothing changes.
+\item \textbf{Read off} $f$, $R$, $L$ and the first missed deadline.
+\item \textbf{Check}: every task takes $C \times$ (number of jobs) slots. In RM, if the deadline is met, the $R$ from RTA is the finish of the first job in the Gantt.
+\end{enumerate}
+
+\subsection*{What to write}
+One \texttt{key=value} line per item, without spaces. Decimals are rounded to three digits, but a fraction is fine too (\texttt{U=5/6}).
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+\textbf{algorithm} & \textbf{keys} (all of them also have \texttt{schedule}, \texttt{feasible}, \texttt{first\_miss}) \\
+\midrule
+RM & \texttt{U}, \texttt{bound} (Liu--Layland), \texttt{R\_A}, \texttt{R\_B}, \dots\ (the RTA values) \\
+EDF & \texttt{U} and nothing else: bound and RTA are RM tests \\
+Jackson, Horn & \texttt{L\_A}, \texttt{L\_B}, \dots, \texttt{Lmax} \\
+background & as RM, plus \texttt{R\_a}, \texttt{R\_b}, \dots \\
+polling, deferrable & \texttt{U}, \texttt{Us}, \texttt{P}, \texttt{bound} (right-hand side of the server test), \texttt{Usmax}, \texttt{R\_a}, \texttt{R\_b}, \dots \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\texttt{schedule} has one character per slot, with \texttt{.} if the CPU is idle; a server slot carries the letter of the aperiodic job being served. \texttt{first\_miss=B@7} means that B missed the deadline \textbf{that was at 7}, not that it finished at 7.
+
+\section{Rate monotonic (RM)}
+\srcnote{week 6 notes, ``Fixed priorities for periodic tasks'', ``Rate monotonic (RM)''}
+
+\begin{rulebox}[RM]
+\textbf{Fixed} priority $= 1/T$: shorter period, higher priority. It is decided once, before starting. It is \textbf{preemptive}: the release of a task with a shorter period interrupts the running one.
+\end{rulebox}
+
+\needspace{13\baselineskip}
+\textbf{Why the period and not the duration.} With $D = T$, a short period means a close deadline: that task cannot wait. Take A ($C=2, T=5$) and B ($C=4, T=10$), with $U = 0.4 + 0.4 = 0.800$. If the longer one goes first, $A_1$ finishes at 6 and misses its deadline at 5, even though the CPU is idle 20\% of the time:
+\Gantt[rel={A/5,B/10}, miss={A/5}, max=0.55]{A,B}{BBBBAAAA..}
+With RM (A $>$ B), $A_2$ interrupts B at 5 and everything is on time. B had until 10 and could wait:
+\Gantt[rel={A/5,B/10}, max=0.55]{A,B}{AABBBAAB..}
+\textbf{Lesson}: $U \le 1$ is not enough, it matters who waits.
+
+\textbf{Implementation.} One ready queue per priority; the head of the highest non-empty queue runs, and a task never changes queue. Tasks with equal priority need a second rule: FreeRTOS uses round robin if enabled, otherwise first come, first served.
+
+\textbf{Where the numbers come from.} The period is a \emph{design choice} (a video at 60 fps has $T = 1/60$\,s, a brake that must react within 1\,ms has $T = 1$\,ms). The WCET, instead, must be \emph{measured}, and that is the hard part.
+
+\subsection*{RM slot by slot}
+A ($C=1, T=4$), B ($C=2, T=6$), C ($C=3, T=12$). Priority A $>$ B $>$ C, $H = \mathrm{LCM}(4,6,12) = 12$.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}c l c L@{}}
+\toprule
+$t$ & \textbf{ready} & \textbf{runs} & \textbf{why} \\
+\midrule
+0 & $A_1, B_1, C_1$ & A & shortest period \\
+1 & $B_1, C_1$ & B & $A_1$ is done, ready again at 4; B runs 2 slots \\
+3 & $C_1$ & C & the only one left; it does 1 slot out of 3 \\
+4 & $A_2, C_1$ & A & release of A: \textbf{preemption} of C \\
+5 & $C_1$ & C & it resumes; it is at 2 slots out of 3 \\
+6 & $B_2, C_1$ & B & release of B: \textbf{preemption} of C; B runs 2 slots \\
+8 & $A_3, C_1$ & A & release of A; $B_2$ is already done \\
+9 & $C_1$ & C & last slot, finishes at \textbf{10} \\
+10 & none & \texttt{.} & idle until 12, then everything repeats \\
+\bottomrule
+\end{tabularx}
+\end{center}
+First jobs: $R_A = 1$, $R_B = 3$, $R_C = 10$. All within the deadline: feasible.
+\Gantt[rel={A/4,B/6,C/12}]{A,B,C}{ABBCACBBAC..}
+
+\section{The tests for RM}
+\srcnote{week 6 notes, ``Schedulability tests for RM''}
+
+Drawing $H$ always works, but with periods 7, 11 and 13 you get $H = 1001$ slots. A \textbf{test} decides with a calculation on $C$ and $T$.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l l L@{}}
+\toprule
+\textbf{test} & \textbf{if it passes} & \textbf{if it fails} & \textbf{example} \\
+\midrule
+sufficient & feasible & \textbf{unknown} & Liu--Layland, server tests \\
+necessary & \textbf{unknown} & not feasible & $U \le 1$, for any algorithm \\
+exact & feasible & not feasible & RTA for RM; $U \le 1$ for EDF \\
+\bottomrule
+\end{tabularx}
+\end{center}
+To remember them: if it rains, the road is wet. Rain is \emph{sufficient} (it rains, so the road is wet), a wet road is \emph{necessary} (it is dry, so it is not raining).
+
+\subsection*{The Liu--Layland bound (sufficient)}
+\begin{rulebox}[Liu--Layland]
+$n$ periodic tasks are feasible with RM if
+\[ U = \sum_{i=1}^{n} \frac{C_i}{T_i} \;\le\; \Ulub(n) = n\left(2^{1/n} - 1\right) \]
+\end{rulebox}
+\begin{center}\small
+\begin{tabular}{c|ccccccc}
+\toprule
+$n$ & 1 & 2 & 3 & 4 & 5 & 10 & $\infty$ \\
+\midrule
+$\Ulub(n)$ & 1.000 & \textbf{0.828} & \textbf{0.780} & \textbf{0.757} & 0.743 & 0.718 & $\ln 2 \approx 0.693$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{figure}[H]\centering
+\includegraphics[width=0.86\textwidth]{images/compacted/w6-u1-tests.png}
+\caption{The three zones of $U$ with $n = 3$. The two sets with $U = 1$ are A (1,\,2), B (1,\,4), C (2,\,8), feasible, and the one in exercise 2, not feasible with RM: in the middle only RTA decides.}
+\end{figure}
+\begin{itemize}
+\item The bound \textbf{decreases} with $n$, but never goes below $\ln 2$: with $U \le 0.693$ RM works for any $n$.
+\item It is less than 1 because it holds for \emph{any} combination of periods, so it is set by the worst one. With \textbf{harmonic} periods (each one divides the next) RM gets up to $U = 1$: for example (1,\,2), (1,\,4), (2,\,8), written as ($C$,\,$T$).
+\item Above the bound anything can happen: (1,\,4), (2,\,6), (3,\,12) has $U = 0.833 > 0.780$ and is feasible (Gantt above); (2,\,5), (4,\,7) has $U = 0.971 > 0.828$ and is not.
+\end{itemize}
+
+\subsection*{Response-time analysis (RTA, exact)}
+\textbf{Idea.} My response time is my own work plus that of the more important tasks that arrive while I wait, that is, the \textbf{interference}. The worst case is the \textbf{critical instant}, when all the more important tasks are released together with me. With all phases 0 it happens at $t = 0$, so it is enough to look at the \textbf{first job} of each task.
+
+\begin{rulebox}[RTA]
+\[ R_i = C_i + \sum_{j \in hp(i)} \ceil{\frac{R_i}{T_j}} C_j \]
+$hp(i)$ are the tasks with higher priority than $i$; $\ceil{R/T_j}$ is the number of jobs of $j$ released in $[0, R)$. It is solved by iteration:
+\begin{itemize}
+\item \textbf{start} from $R^{(0)} = C_i$ and put every value you find back into the right-hand side;
+\item \textbf{stop} if the value repeats: it is $R_i$, and the deadline is met if $R_i \le D_i$;
+\item \textbf{stop} if the value exceeds $D_i$: deadline missed, and $R_i$ is that value.
+\end{itemize}
+The set is feasible with RM \textbf{if and only if} $R_i \le D_i$ for every task.
+\end{rulebox}
+
+\textbf{Example with a positive result.} A (1,\,4), B (2,\,6), C (3,\,12): $U = \frac14 + \frac26 + \frac{3}{12} = \frac56 = 0.833 > 0.780$, the bound does not decide.
+\begin{itemize}
+\item A: nobody above, $R_A = C_A = 1 \le 4$.
+\item B: only A above. $2 \to 2 + \ceil{2/4}\cdot 1 = 3 \to 2 + \ceil{3/4}\cdot 1 = 3$. Stable: $R_B = 3 \le 6$.
+\item C: A and B above. Use a table, one row per step:
+\end{itemize}
+\begin{center}\small
+\begin{tabular}{ccccc}
+\toprule
+step & $R$ & from A: $\ceil{R/4}\cdot 1$ & from B: $\ceil{R/6}\cdot 2$ & new $R = 3 + \text{A} + \text{B}$ \\
+\midrule
+0 & 3 & 1 & 2 & 6 \\
+1 & 6 & 2 & 2 & 7 \\
+2 & 7 & 2 & 4 & 9 \\
+3 & 9 & 3 & 4 & 10 \\
+4 & 10 & 3 & 4 & \textbf{10} \\
+\bottomrule
+\end{tabular}
+\end{center}
+Fixed point: $R_C = 10 \le 12$. Feasible, and the Gantt confirms that $C_1$ finishes at 10.
+
+\textbf{Example with a missed deadline.} A (2,\,5), B (4,\,7). $R_A = 2$. For B: $4 \to 4 + \ceil{4/5}\cdot 2 = 6 \to 4 + \ceil{6/5}\cdot 2 = 8 > 7$. Stop: $R_B = 8$, \texttt{feasible=no}, \texttt{first\_miss=B@7}. $A_2$, released at 5, entered the window $[0,6)$ and brings 2 more units.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.84\textwidth]{images/compacted/w6-u1-rta-iteration.png}
+\caption{RTA seen as a staircase. The curve is the work released in a window of length $R$: read the value, carry it to the diagonal and repeat. On the left the staircase stops on the diagonal before $D$; on the right it goes past it.}
+\end{figure}
+
+\begin{pitfallbox}
+\begin{itemize}
+\item \textbf{$U$ above the bound does not mean ``not feasible''}: it means ``unknown'', you need RTA.
+\item Round up first, then multiply: $\ceil{R/T_j}\cdot C_j$.
+\item A job released \emph{exactly} at $R$ does not count: $\ceil{10/5} = 2$, not 3.
+\item If the deadline is missed, $R$ is \textbf{not} the finish time you see in the Gantt. In exercise 1 RTA gives 13, but the job finishes at 15: you write 13.
+\item If the text asks for \texttt{R\_A}, \texttt{R\_B}, \dots, you must compute them even when the bound passes.
+\end{itemize}
+\end{pitfallbox}
+
+\section{Earliest Deadline First (EDF)}
+\srcnote{week 6 notes, from ``Earliest Deadline First (EDF)'' to ``RM or EDF?''}
+
+RM looks at the \emph{task}, not at how urgent the single \emph{job} is. EDF removes this rigidity.
+\begin{rulebox}[EDF]
+The ready job with the earliest \textbf{absolute deadline} $d$ runs. The priority is \textbf{dynamic} and belongs to the job. A new job interrupts the running one only if its deadline is \textbf{strictly} earlier.
+
+\textbf{Exact test}: feasible with EDF if and only if $U \le 1$. EDF is \textbf{optimal} on one CPU: if some algorithm meets all the deadlines, EDF does too.
+\end{rulebox}
+\textbf{Implementation}: at every release the kernel computes $d = a + D$ and inserts the job into the ready list sorted by $d$; the head runs.
+
+\subsection*{EDF slot by slot}
+A ($C=1, T=4$), B ($C=2, T=6$), C ($C=3, T=8$). $U = \frac14 + \frac26 + \frac38 = \frac{23}{24} = 0.958 \le 1$: feasible with EDF, even though it is far above the RM bound. $H = 24$. Next to every ready job write its $d$, that is, the next release of the task.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}c l c L@{}}
+\toprule
+$t$ & \textbf{ready} ($d$) & \textbf{runs} & \textbf{why} \\
+\midrule
+0 & $A_1$(4), $B_1$(6), $C_1$(8) & A & earliest deadline \\
+1 & $B_1$(6), $C_1$(8) & B & 2 slots \\
+3 & $C_1$(8) & C & the only one left \\
+4 & $C_1$(8), $A_2$(8) & C & \textbf{tie}: C is running and keeps the CPU (with RM A would have interrupted it) \\
+6 & $A_2$(8), $B_2$(12) & A & $C_1$ is done \\
+7 & $B_2$(12) & B & the only one left \\
+8 & $B_2$(12), $A_3$(12), $C_2$(16) & B & \textbf{tie}: B is running \\
+9 & $A_3$(12), $C_2$(16) & A & earliest deadline \\
+10 & $C_2$(16) & C & 3 slots \\
+12 & $C_2$(16), $A_4$(16), $B_3$(18) & C & \textbf{tie}: C is running \\
+13 & $A_4$(16), $B_3$(18) & A & earliest deadline \\
+14 & $B_3$(18) & B & 2 slots \\
+16 & $A_5$(20), $C_3$(24) & A & earliest deadline \\
+17 & $C_3$(24) & C & 3 slots; at 18 $B_4$(24) arrives: \textbf{tie}, C continues \\
+20 & $A_6$(24), $B_4$(24) & A & \textbf{tie}, but neither was running: lowest letter \\
+21 & $B_4$(24) & B & 2 slots, then idle at 23 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\Gantt[rel={A/4,B/6,C/8}]{A,B,C}{ABBCCCABBACCCABBACCCABB.}
+
+\begin{pitfallbox}[Pitfall]
+With $D = T$ deadlines often coincide. At every event ask yourself: is the new deadline \textbf{strictly} earlier than that of the running job? If it is equal, nothing changes.
+\end{pitfallbox}
+
+\subsection*{RM versus EDF on the same set}
+A ($C=2, T=5$), B ($C=4, T=7$), $U = \frac{34}{35} = 0.971$, $H = 35$. With \textbf{RM}, at 5 $A_2$ interrupts $B_1$, which finishes at 8 and misses its deadline at 7:
+\Gantt[rel={A/5,B/7}, miss={B/7}, step=5]{A,B}{AABBBAABBBAABBBAABBBAABBBAABBBAABB.}
+With \textbf{EDF}, at 5 $A_2$ has $d = 10$ and $B_1$ has $d = 7$: B keeps the CPU and finishes at 6. No missed deadline, and a single preemption (at 15) against the five of RM:
+\Gantt[rel={A/5,B/7}, step=5]{A,B}{AABBBBAABBBBAABAABBBAABBBBAABBBBAA.}
+
+\subsection*{Overload: who pays?}
+With $U > 1$ somebody must miss a deadline; in practice it happens when a task takes longer than its WCET. What matters is \emph{who} misses it. With A (1,\,3), B (2,\,4), C (2,\,6), $U = \frac76 = 1.167$:
+\begin{figure}[H]\centering
+\includegraphics[width=0.88\textwidth]{images/compacted/w6-u2-overload.png}
+\caption{Two hyperperiods in overload; the crosses are the missed deadlines. \textbf{RM}: only C, the least important, misses (first at 6). \textbf{EDF}: the first miss comes later (C at 12), then everyone misses.}
+\end{figure}
+\begin{itemize}
+\item \textbf{RM}: the damage stays with the low-priority tasks, which are chosen at design time. It is a \textbf{graceful} degradation.
+\item \textbf{EDF}: a late job has a deadline that is already past, so earlier than all the others. It keeps running and makes the others late: \textbf{domino effect}.
+\end{itemize}
+
+\subsection*{Which one to choose}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{RM} & \textbf{EDF} \\
+\midrule
+priority & fixed, from $T$, per task & dynamic, from $d$, per job \\
+exact test & RTA & $U \le 1$ \\
+usable CPU & guaranteed up to $\Ulub(n)$, at least 69\%; more if RTA confirms it & up to 100\% \\
+implementation & any RTOS with fixed priorities & computing $d$ and a sorted list at every release \\
+overload & predictable: low priorities miss & domino effect: anyone can miss \\
+\midrule
+\textbf{choose it if} & the bound or RTA passes, or an overload must only hit known tasks & RM fails, $U \le 1$ and the kernel supports it \\
+\bottomrule
+\end{tabularx}
+\end{center}
+EDF is optimal but little used: safety-critical systems must be \textbf{certified}, and there \textbf{predictability} matters more than efficiency. Cars, planes, trains and medical devices often use timeline scheduling, many other products use RM.
+
+\section{One-shot jobs: Jackson and Horn}
+\srcnote{week 6 notes, ``One-shot jobs''}
+
+An \textbf{aperiodic} job arrives only once: a key press, a message, an alarm. Without $T$ neither $U$ nor the interference of RTA exists, so \textbf{nothing can be guaranteed in advance}: you only try to be as little late as possible. Hence the practical rule: hard real-time with \textbf{periodic} tasks, soft real-time for aperiodic jobs.
+
+\begin{rulebox}[Maximum lateness]
+$L = f - d$ for every job, $\Lmax = \max L$. If $\Lmax \le 0$ every deadline is met.
+\end{rulebox}
+
+\subsection*{The name of the problem: $\alpha \,|\, \beta \,|\, \gamma$}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\textbf{field} & \textbf{what it says} & \textbf{values} \\
+\midrule
+$\alpha$ & machine & number of processors; in the course always 1 \\
+$\beta$ & tasks and resources & \texttt{preem} or \texttt{no preem}; \texttt{sync} = they all arrive together, empty = any arrivals \\
+$\gamma$ & objective to minimise & $\Lmax$; $\sum f_i$ (sum of the finish times); $\sum Late_i$ (number of late jobs) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+The two real cases: $1\,|\,sync\,|\,\Lmax$, a burst of events at the same instant, is solved by \textbf{Jackson}; $1\,|\,preem\,|\,\Lmax$, interrupts that arrive one at a time, is solved by \textbf{Horn}.
+
+\subsection*{Jackson, or Earliest Due Date (EDD)}
+\begin{rulebox}[Jackson]
+All the jobs arrive at 0. Run them one after the other in \textbf{non-decreasing} deadline order, each one to the end (on a tie, the lowest letter). No preemption is needed. EDD is \textbf{optimal} for $\Lmax$: if it gives $\Lmax > 0$, \textbf{any} order misses at least one deadline.
+\end{rulebox}
+
+\textbf{By hand a table is enough}: sort by $d$, add up the durations, subtract. Example: A ($C=1, d=2$), B ($C=2, d=5$), C ($C=1, d=4$), D ($C=4, d=8$), E ($C=2, d=6$).
+\begin{center}\small
+\begin{tabular}{l|ccccc}
+\toprule
+EDD order & A & C & B & E & D \\
+\midrule
+$C$ & 1 & 1 & 2 & 2 & 4 \\
+$f$ (running sum) & 1 & 2 & 4 & 6 & 10 \\
+$d$ & 2 & 4 & 5 & 6 & 8 \\
+$L = f - d$ & $-1$ & $-2$ & $-1$ & 0 & \textbf{2} \\
+\bottomrule
+\end{tabular}
+\end{center}
+\texttt{schedule=ACBBEEDDDD}, \texttt{Lmax=2}, \texttt{feasible=no}, \texttt{first\_miss=D@8}.
+
+\textbf{Why it is optimal (exchange argument).} In any order take X, with a later deadline, right before Y, with an earlier one, and swap them. The other jobs do not move. Y finishes earlier, so it improves. X finishes where Y used to finish, but has a later deadline, so its lateness does not exceed the one Y had. No swap makes $\Lmax$ worse, and swap after swap you reach EDD.
+
+\begin{pitfallbox}[Pitfall]
+\texttt{first\_miss} is the missed deadline that comes \textbf{first in time}, not that of the job with the largest lateness (exercise 4).
+\end{pitfallbox}
+
+\subsection*{Horn, that is, EDF on jobs}
+\begin{rulebox}[Horn]
+Jobs arrive whenever they want and can be interrupted. At every arrival and every completion the ready job with the earliest $d = a + D$ runs; a job is interrupted only for a \textbf{strictly} earlier $d$. It is \textbf{optimal} for $\Lmax$. If they all arrive at 0, it gives the same schedule as Jackson.
+\end{rulebox}
+
+\textbf{First step, always: the absolute deadlines.}
+\begin{center}\small
+\begin{tabular}{l|ccccc}
+\toprule
+job & A & B & C & D & E \\
+\midrule
+$a$ & 0 & 0 & 2 & 3 & 6 \\
+$C$ & 1 & 2 & 2 & 2 & 2 \\
+$D$ (relative) & 2 & 5 & 2 & 7 & 3 \\
+$d = a + D$ & \textbf{2} & \textbf{5} & \textbf{4} & \textbf{10} & \textbf{9} \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}c l c L@{}}
+\toprule
+$t$ & \textbf{ready} ($d$) & \textbf{runs} & \textbf{why} \\
+\midrule
+0 & A(2), B(5) & A & earliest deadline \\
+1 & B(5) & B & A is done \\
+2 & C(4), B(5) & C & C is more urgent: \textbf{preemption} of B \\
+3 & C(4), B(5), D(10) & C & D is far away, C continues \\
+4 & B(5), D(10) & B & C is done; B finishes at 5 \\
+5 & D(10) & D & the only one left \\
+6 & E(9), D(10) & E & E is more urgent: \textbf{preemption} of D; 2 slots \\
+8 & D(10) & D & finishes at 9 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\Gantt[arr={A/0,B/0,C/2,D/3,E/6}, dl={A/2,B/5,C/4,D/10,E/9}, step=1]{A,B,C,D,E}{ABCCBDEED.}
+Black arrows are the arrivals, red ones the deadlines. The schedule stops at 9: \texttt{schedule=ABCCBDEED}. $L_A = -1$, $L_B = 0$, $L_C = 0$, $L_D = -1$, $L_E = -1$, so $\Lmax = 0$: feasible.
+
+\begin{pitfallbox}[Pitfall]
+Comparing the relative $D$ instead of $d = a + D$. A job that arrives at 10 with $D = 3$ has $d = 13$: it is \textbf{less} urgent than one with $d = 12$, even though its $D$ is small.
+\end{pitfallbox}
+
+\section{Mixed sets: background and servers}
+\srcnote{week 6 notes, ``Unità 3''; \texttt{Exam.md}, ``Conventions''}
+
+\textbf{Hard} periodic tasks and aperiodic jobs together. The goal is twofold: \textbf{guaranteed} deadlines for the periodic tasks and a \textbf{short} $R = f - a$ for the aperiodic jobs. In the course the periodic tasks use RM, and the aperiodic jobs are served first come, first served, ignoring their deadlines.
+
+\subsection*{Background: the leftovers}
+\begin{rulebox}[Background]
+An aperiodic job runs \textbf{only when no periodic task is ready}; a periodic release interrupts it at once. It is implemented with two queues and the idle task, which runs the aperiodic jobs.
+\end{rulebox}
+\begin{itemize}
+\item \textbf{Pros}: very simple; the schedule of the periodic tasks is \textbf{identical} to RM alone, so the RM tests stay valid.
+\item \textbf{Cons}: unbounded response time, very long if $U$ is close to 1. Only good for soft or non-real-time jobs.
+\end{itemize}
+\textbf{By hand, in two passes}: first draw RM as if the aperiodic jobs did not exist, then fill the idle slots in arrival order, never before the arrival. A ($C=2, T=6$), B ($C=4, T=10$), a (arrives at 2, $C=1$), b (arrives at 12, $C=2$), 24 slots:
+\begin{center}\small
+\begin{tabular}{@{}ll@{}}
+1. RM only: & \texttt{AABBBBAA..BBAABB..AABBBB} \quad (idle: 8, 9, 16, 17) \\
+2. a from 2, b from 12: & \texttt{AABBBBAAa.BBAABBbbAABBBB} \\
+\end{tabular}
+\end{center}
+\Gantt[rel={A/6,B/10}, arr={a/2,b/12}]{A,B,a,b}{AABBBBAAa.BBAABBbbAABBBB}
+$R_a = 9 - 2 = 7$ for just 1 slot of work, $R_b = 18 - 12 = 6$. To do better you must \textbf{reserve} time for the aperiodic jobs, that is, use a server.
+
+\subsection*{What a server is}
+It is a fake periodic task, scheduled by RM together with the others, that runs the aperiodic jobs. It has a period $T_s$, a \textbf{budget} $C_s$ instead of the WCET and a utilisation $U_s = C_s/T_s$.
+\needspace{12\baselineskip}
+\begin{rulebox}[Rules common to both servers]
+\begin{itemize}
+\item \textbf{Replenishment}: at $0, T_s, 2T_s, \dots$ the budget goes back to $C_s$. It does not accumulate.
+\item \textbf{Consumption}: it runs only if it has budget \emph{and} there is an aperiodic job in the queue. Every slot costs 1. At budget 0 it stops even if the job is not finished.
+\item \textbf{Priority}: RM from $T_s$. With the same period as a task, the task starts first.
+\end{itemize}
+There is only one difference, namely what happens to the budget when \textbf{there is nothing to serve}: \textbf{polling} loses it, \textbf{deferrable} keeps it.
+\end{rulebox}
+\textbf{Advice}: under the Gantt always keep a \texttt{budget} row, with the value at the start of each slot.
+
+\subsection*{Polling server slot by slot}
+A ($C=1, T=4$), B ($C=2, T=6$), server $C_s=2, T_s=5$. Priority A (4) $>$ server (5) $>$ B (6). Aperiodic jobs, as (arrival, $C$): a (2,\,2), b (8,\,1), c (12,\,2), d (19,\,1).
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}c c L@{}}
+\toprule
+$t$ & \textbf{budget} & \textbf{what happens} \\
+\midrule
+0 & $2 \to 0$ & queue empty at the activation: budget \textbf{lost}. A runs, then B \\
+2 & 0 & a arrives, but there is no budget: it waits until 5 \\
+5 & $2 \to 0$ & a is in the queue and runs 5--7. $R_a = 7 - 2 = 5$ \\
+8 & 0 & $A_3$ interrupts $B_2$; b arrives and waits until 10 \\
+10 & $2 \to 1 \to 0$ & b runs 10--11, the queue \textbf{becomes empty} and the rest is \textbf{lost}. $R_b = 11 - 8 = 3$ \\
+12 & 0 & c arrives: too late for this period. A runs, then B \\
+15 & $2 \to 1$ & c runs 15--16, then $A_5$ interrupts it \\
+17 & $1 \to 0$ & c finishes at 18. $R_c = 18 - 12 = 6$. Then B \\
+20 & 2 & d (arrived at 19) is in the queue, so the budget \textbf{stays} even though A runs first \\
+21 & $2 \to 1 \to 0$ & d runs 21--22; queue empty, rest lost. $R_d = 22 - 19 = 3$ \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\Gantt[rel={A/4,B/6}, arr={a/2,b/8,c/12,d/19}, budget=000002100020000211002200, srv=5]{A,B,a,b,c,d}{ABB.AaaBABb.ABBcAcBBAd..}
+The thick vertical lines in the budget row mark the server periods.
+
+\subsection*{Deferrable server slot by slot}
+Same set, but the budget stays until the end of the period.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}c c L@{}}
+\toprule
+$t$ & \textbf{budget} & \textbf{what happens} \\
+\midrule
+0 & 2 & queue empty, the budget \textbf{stays}. A runs, then B \\
+2 & $2 \to 0$ & a arrives: higher priority than B, it \textbf{interrupts} it and runs 2--4. $R_a = 2$ \\
+5 & 2 & replenishment; $B_1$ finishes at 6, then $B_2$ runs \\
+9 & $2 \to 1$ & b (arrived at 8, while A was running) runs 9--10. $R_b = 10 - 8 = 2$ \\
+10 & 2 & replenishment: back to 2, \textbf{not} to 3 \\
+13 & $2 \to 0$ & c (arrived at 12) runs 13--15, right after A. $R_c = 15 - 12 = 3$ \\
+15 & 2 & replenishment; $B_3$ runs 15--16 and, after $A_5$, 17--18 \\
+19 & $2 \to 1$ & d arrives, interrupts $B_4$ and runs at once. $R_d = 20 - 19 = 1$ \\
+20 & 2 & replenishment; A runs, then the last slot of B \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\Gantt[rel={A/4,B/6}, arr={a/2,b/8,c/12,d/19}, budget=222102222222221222222222, srv=5]{A,B,a,b,c,d}{ABaaABBBAb..AccBABBdAB..}
+\begin{center}\small
+\begin{tabular}{l|cccc|c}
+\toprule
+$R$ & a & b & c & d & average \\
+\midrule
+polling & 5 & 3 & 6 & 3 & 4.25 \\
+deferrable & 2 & 2 & 3 & 1 & \textbf{2.00} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection*{The price of deferrable: back-to-back}
+The deferrable server can spend its budget at the \textbf{end} of a period and the new one at the \textbf{start} of the next: up to $2C_s$ in a row, which a real periodic task never does. A ($C=3, T=6$), server $C_s=2, T_s=4$, a (2,\,2), b (4,\,2). With the deferrable server $A_1$ finishes at 7 and misses its deadline at 6:
+\Gantt[rel={A/6}, arr={a/2,b/4}, miss={A/6}, budget=222121002222, srv=4, max=0.55]{A,a,b}{AAaabbAAAA..}
+With polling no deadline is missed, but $R_a = 4$ and $R_b = 6$ instead of 2 and 2:
+\Gantt[rel={A/6}, arr={a/2,b/4}, budget=000021002100, srv=4, max=0.55]{A,a,b}{AAA.aaAAbbA.}
+
+\needspace{19\baselineskip}
+\subsection*{Tests and sizing}
+\needspace{15\baselineskip}
+\begin{rulebox}[Server tests]
+$P = \prod_{i=1}^{n}(U_i + 1)$, on the periodic tasks only, \textbf{without} the server.
+\begin{center}\renewcommand{\arraystretch}{2.1}
+\begin{tabular}{l c c}
+& \textbf{test} (sufficient only) & \textbf{largest server} \\
+polling & $P \le \dfrac{2}{U_s + 1}$ & $\Usmax = \dfrac{2-P}{P}$ \\
+deferrable & $P \le \dfrac{U_s + 2}{2U_s + 1}$ & $\Usmax = \dfrac{2-P}{2P-1}$ \\
+\end{tabular}
+\end{center}
+\textbf{Sizing}: $T_s$ = shortest period, $C_s$ = largest \textbf{integer} $\le \Usmax \cdot T_s$.
+\end{rulebox}
+\begin{itemize}
+\item No need to learn the right-hand column: put an equals sign in the test and solve for $U_s$. Deferrable: $P(2U_s+1) = U_s + 2 \Rightarrow U_s(2P-1) = 2-P$.
+\item The deferrable test is \textbf{stricter}, because of the back-to-back effect.
+\item A polling server is an ordinary periodic task, so Liu--Layland with $n+1$ tasks is also accepted: $U + U_s \le \Ulub(n+1)$. The product test never accepts less, often more.
+\end{itemize}
+
+\textbf{Example.} A ($C=1, T=4$), B ($C=1, T=8$), server with $T_s = 4$. $P = 1.25 \cdot 1.125 = 1.406$.
+\begin{center}\small
+\begin{tabular}{l|cc}
+\toprule
+& \textbf{polling} & \textbf{deferrable} \\
+\midrule
+$\Usmax$ & $0.594/1.406 = 0.422$ & $0.594/1.812 = 0.328$ \\
+$\Usmax \cdot T_s$ & 1.69, so $C_s = 1$ & 1.31, so $C_s = 1$ \\
+check, $U_s = 0.250$ & $1.406 \le 2/1.25 = 1.600$ & $1.406 \le 2.25/1.5 = 1.500$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+There may be no integer budget at all. With A (1,\,4), B (2,\,6) you get $P = 1.667$ and for polling $\Usmax = 0.200$: with $T_s = 4$ you would need $C_s \le 0.8$. A longer $T_s$ helps (with $T_s = 10$, $C_s = 2$ passes), but the server drops to the lowest priority.
+\begin{figure}[H]\centering
+\includegraphics[width=0.74\textwidth]{images/compacted/w6-u3-server-bounds.png}
+\caption{The two tests as a function of $U_s$. A set passes if the line $P$ is below the curve; $\Usmax$ is where they meet. The deferrable curve is always lower.}
+\end{figure}
+\begin{pitfallbox}
+\begin{itemize}
+\item Putting the server inside $P$, or rounding $C_s$ up.
+\item Adding the leftover budget to the new one.
+\item With polling, serving in the same period a job that arrived when the budget was already lost. If, instead, somebody was in the queue at the activation and the queue never became empty, a job that arrives in the middle of the period can be served at once.
+\item A failed test does not mean not feasible: in the slot-by-slot example $P = 1.667 > 1.429$, and yet no deadline is missed in the 24 slots.
+\end{itemize}
+\end{pitfallbox}
+
+\section{Why a real system is less predictable}
+\srcnote{week 6 notes, ``Sources of unpredictability''}
+
+All the tests assume that $C$ is a true upper bound. \textbf{If $C$ is not a safe WCET, the tests prove nothing.} Five sources of delay that the task set does not show:
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+\textbf{source} & \textbf{what it does} & \textbf{fix} \\
+\midrule
+DMA & steals bus cycles from the CPU: a whole block (\emph{burst}) or one word at a time (\emph{cycle stealing}) & bus with fixed time slices, or no DMA \\
+cache & hits and misses have very different times, and every preemption destroys locality & disable or lock it, or use a larger WCET \\
+interrupts & the ISR interrupts any task, a number of times that is hard to bound & a very short ISR that wakes a task, or a server \\
+system calls & a non-preemptible section of the kernel blocks even the most important task & bounded duration and a \textbf{preemptible} kernel \\
+memory & paging and dynamic allocation have variable times & static allocation at start-up; no paging, recursion or unbounded loops \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\needspace{30\baselineskip}
+\section{True or false}
+\nopagebreak Cover the right-hand column.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}r L@{\hspace{10pt}} >{\raggedright\arraybackslash}p{5.6cm}@{}}
+\toprule
+& \textbf{statement} & \textbf{answer} \\
+\midrule
+1 & If $U \le 1$, the set is feasible with RM. & \textbf{False}: $U \le 1$ is only necessary. \\
+2 & With 4 tasks and $U = 0.77$ Liu--Layland passes. & \textbf{False}: $\Ulub(4) = 0.757$. Unknown. \\
+3 & With $U = 0.69$ RM works with any number of tasks. & \textbf{True}: it is below $\ln 2 \approx 0.693$. \\
+4 & Adding a task can make the bound fail even if $U$ grows very little. & \textbf{True}: $U$ goes up and $\Ulub(n)$ goes down. \\
+5 & In RM the highest priority goes to the task with the smallest $C$. & \textbf{False}: $T$ matters, not $C$. \\
+6 & In RTA $\ceil{12/4}$ is 4, because there is a release at 12. & \textbf{False}: it is 3; the window is $[0, 12)$. \\
+7 & In EDF a job with the same deadline as the running one interrupts it. & \textbf{False}: it needs a strictly earlier deadline. \\
+8 & If EDD gives $\Lmax = 1$, another order may meet all the deadlines. & \textbf{False}: EDD is optimal. \\
+9 & With all the arrivals at 0, Horn and Jackson give the same schedule. & \textbf{True}. \\
+10 & Background scheduling can make a periodic task miss a deadline. & \textbf{False}: it does not touch the periodic tasks. \\
+11 & A polling server with $C_s = 2$ that uses 1 unit has 3 in the next period. & \textbf{False}: the budget goes back to 2. \\
+12 & A job that arrives just after an empty activation of the polling server waits for the next period. & \textbf{True}: the budget is already lost. \\
+13 & If the server test fails, the server must be discarded. & \textbf{False}: the test is only sufficient. \\
+14 & For the same $U_s$, the deferrable test admits more periodic load. & \textbf{False}: it admits less. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Open questions: ready answers}
+The questions come from the topics of week 6 and of the self-assessment: they are not known exam questions. The answers are short, to be rewritten in your own words.
+
+
+\qa{1. How does rate monotonic assign priorities, and why?}{The task with the shortest period gets the highest priority. With $D = T$ a short period means a close deadline, so that task cannot wait. The priority is fixed: it is computed once from $T$ and never changes.}
+\qa{2. A set has $U$ above the Liu--Layland bound. Is it infeasible?}{Not necessarily. The bound is sufficient, not necessary: if the test fails and $U \le 1$, it is inconclusive. Response-time analysis is exact for RM and decides. For example, harmonic periods can be feasible up to $U = 1$.}
+\qa{3. Why does RTA only look at the first job of each task?}{The worst case is the critical instant, when a task is released together with all the higher-priority tasks. With all phases equal to 0 this happens at $t = 0$, so the first job has the longest response time.}
+\qa{4. Explain the RTA iteration and when it stops.}{Start from $R = C$. At each step add the execution time of every higher-priority job released in $[0, R)$. A larger window may contain new releases, so repeat. Stop when $R$ does not change (fixed point: the response time) or when $R > D$ (deadline missed).}
+\qa{5. Why can EDF schedule a set that RM cannot?}{EDF assigns the priority to each job from its absolute deadline, so an urgent job of a long-period task can run before a less urgent job of a short-period task. RM always prefers the shorter period. EDF is feasible if and only if $U \le 1$.}
+\qa{6. What happens to RM and EDF under overload?}{With RM only the lowest-priority tasks miss, so the damage is predictable (graceful degradation). With EDF a late job keeps an early deadline, continues to run and delays the others: any task can miss (domino effect).}
+\qa{7. EDF is optimal. Why is it rarely used in safety-critical products?}{They must be certified, and predictability matters more than CPU usage. With EDF the order of the jobs is hard to predict, most RTOS kernels only offer fixed priorities, and overload can hit any task.}
+\qa{8. Why can we not guarantee the deadlines of aperiodic jobs in advance?}{They have no period, so neither the utilisation nor the interference can be bounded. We can only minimise the maximum lateness, or reserve a budget with a server.}
+\qa{9. Why is EDD optimal for $\Lmax$?}{Take two adjacent jobs, where the first has the later deadline, and swap them. The job with the earlier deadline finishes earlier. The other one now finishes where the pair used to end, but it has a later deadline, so its lateness is not larger than the old maximum. Repeating the swaps gives EDD without ever increasing $\Lmax$.}
+\qa{10. Decode $1\,|\,sync\,|\,\Lmax$ and $1\,|\,preem\,|\,\Lmax$.}{Both have one processor and minimise the maximum lateness. In the first, all jobs arrive at the same time: Jackson's algorithm (EDD). In the second, jobs arrive at arbitrary times and preemption is allowed: Horn's algorithm (EDF over jobs).}
+\qa{11. Advantages and drawbacks of background scheduling?}{It is very simple and does not change the schedule of the periodic tasks, so their tests stay valid. But aperiodic jobs only get idle time: their response time has no bound and is very long when $U$ is close to 1. It is only suitable for soft or non-real-time jobs.}
+\qa{12. What is the difference between a polling and a deferrable server?}{The polling server loses its budget if no job is pending at its activation, or as soon as its queue becomes empty. The deferrable server keeps the budget until the end of its period, so it can serve a job as soon as it arrives. In both cases the budget is reset to $C_s$ at each period start and never accumulates.}
+\qa{13. Why is the test of the deferrable server stricter?}{It can use its budget at the end of one period and the new budget at the start of the next: $2C_s$ in a row (back-to-back execution). Lower-priority tasks suffer more interference than from a periodic task with the same $C_s$ and $T_s$.}
+\qa{14. Name the sources of unpredictability. Why do they matter?}{DMA, cache, interrupts, system calls and memory management add delays that are hard to bound. All the tests take $C$ as a known upper bound: if $C$ is not a safe WCET, they prove nothing.}
+
+\section{Exercises to do}
+\srcnote{the prof's \texttt{exercises/scheduling.md} (ex) and \texttt{self-assessment/week-06.md} (SA)}
+
+Do them on paper, without looking at the solutions. For each one write all the keys of the algorithm.
+
+
+\exer{1. RM}{ex10}
+\set{A C=2 T=6 \quad B C=3 T=8 \quad C C=3 T=12}
+Tests, RTA and Gantt over $H$. When does $C_1$ really finish?
+
+\exer{2. RM or EDF, with ties}{SA19}
+\set{A C=2 T=4 \quad B C=1 T=5 \quad C C=3 T=10}
+Answer for RM and for EDF. For EDF write the rule that decides at $t = 6$, 15 and 17.
+
+\exer{3. EDF with $U = 1$}{ex12}
+\set{A C=2 T=4 \quad B C=2 T=8 \quad C C=3 T=12}
+
+\exer{4. Jackson}{ex14}
+\set{A C=3 D=5 \quad B C=2 D=5 \quad C C=4 D=9 \quad D C=2 D=11 \quad E C=3 D=7}
+They all arrive at 0. Watch out for \texttt{first\_miss}.
+
+\exer{5. Horn}{ex16}
+\set{A a=0 C=5 D=8 \quad B a=2 C=4 D=6 \quad C a=3 C=2 D=4 \quad D a=5 C=1 D=10}
+$D$ is relative.
+
+\exer{6. Background with equal periods}{SA22}
+\set{A C=2 T=6 \quad B C=1 T=6 \quad C C=2 T=12 \quad a a=1 C=2 \quad b a=7 C=1}
+Horizon 12.
+
+\exer{7. Polling or deferrable?}{SA21}
+\set{A C=1 T=5 \quad B C=3 T=10 \quad server Cs=1 Ts=5}
+\set{a a=2 C=1 \quad b a=6 C=2 \quad c a=13 C=1}
+Horizon 25. With $T_s = 5$, what is the largest $C_s$ for each server? Then draw the two schedules with the budget.
+
+\exer{8. Deferrable with a server that is already running}{SA16}
+\set{A C=1 T=4 \quad B C=3 T=10 \quad server Cs=1 Ts=4}
+\set{a a=3 C=2 \quad b a=9 C=1 \quad c a=10 C=1}
+Horizon 20. Watch out for $t = 4$.
+
+\exer{9. Tests and sizing only}{SA12, SA13}
+\set{A C=1 T=6 \quad B C=2 T=9 \quad server Cs=2 Ts=6}
+Does it pass as polling? And as deferrable? What is the largest $C_s$ in the two cases?
+
+\clearpage
+\section{Solutions}
+\begingroup\small
+
+\sol{1. RM}{\str{schedule=AABBBCAABBBCAACCBBAABCC.}\\
+\str{U=0.958 \ bound=0.780 \ R\_A=2 \ R\_B=5 \ R\_C=13 \ feasible=no \ first\_miss=C@12}\\
+RTA of B: $3 \to 5 \to 5$. RTA of C: $3 \to 8 \to 10 \to 13 > 12$, stop. In the Gantt $C_1$ finishes at 15, but \texttt{R\_C} is 13.}
+
+\sol{2. RM or EDF}{RM: \str{schedule=AABCAABCAABCAACBAACC}\\
+\str{U=1 \ bound=0.780 \ R\_A=2 \ R\_B=3 \ R\_C=11 \ feasible=no \ first\_miss=C@10}\\
+EDF: \str{schedule=AABCAABCCAABAACCCAAB} \quad \str{U=1 \ feasible=yes \ first\_miss=none}\\
+RTA of C: $3 \to 6 \to 9 \to 11 > 10$. In EDF: at 6 $B_2$ and $C_1$ have $d = 10$ and neither is running, so B; at 15 $B_4$ ($d = 20$) finds $C_2$ ($d = 20$) running, so C continues; at 17 $A_5$ and $B_4$ have $d = 20$ and neither is running, so A.}
+
+\sol{3. EDF}{\str{schedule=AABBAACCCAABBAACAABBAACC}\\
+\str{U=1 \ feasible=yes \ first\_miss=none}\\
+At 8, $C_1$ ($d = 12$) is running and $A_3$ ($d = 12$) does not interrupt it. At 12, instead, $A_4$ ($d = 16$) ties with $B_2$ ($d = 16$), which is running and finishes.}
+
+\sol{4. Jackson}{Order A, B, E, C, D (A before B because of the letter). \str{schedule=AAABBEEECCCCDD}\\
+\str{L\_A=-2 \ L\_B=0 \ L\_C=3 \ L\_D=3 \ L\_E=1 \ Lmax=3 \ feasible=no \ first\_miss=E@7}\\
+The worst lateness belongs to C and D, but the first missed deadline in time is that of E, at 7.}
+
+\sol{5. Horn}{$d$: A 8, B 8, C 7, D 15. \str{schedule=AAACCAABBBBD}\\
+\str{L\_A=-1 \ L\_B=3 \ L\_C=-2 \ L\_D=-3 \ Lmax=3 \ feasible=no \ first\_miss=B@8}\\
+At 2 B ties with A, which is running and continues. At 5 A and B are tied and neither is running: lowest letter, A.}
+
+\sol{6. Background}{\str{schedule=AABCCaAABab.}\\
+\str{U=0.667 \ bound=0.780 \ R\_A=2 \ R\_B=3 \ R\_C=5 \ R\_a=9 \ R\_b=4 \ feasible=yes \ first\_miss=none}\\
+Idle slots of RM: 5, 9, 10, 11. a uses 5 and 9, b uses 10.}
+
+\sol{7. Polling or deferrable}{$P = 1.2 \cdot 1.3 = 1.560$. Polling: $\Usmax \cdot 5 = 1.41$, $C_s = 1$. Deferrable: $\Usmax \cdot 5 = 1.04$, $C_s = 1$.\\
+Polling: \str{schedule=ABBB.Aa...AbBBBAb...AcBBB}\\
+\str{U=0.500 \ Us=0.200 \ P=1.560 \ bound=1.667 \ Usmax=0.282}\\
+\str{R\_a=5 \ R\_b=11 \ R\_c=9 \ feasible=yes \ first\_miss=none}\\
+Deferrable: \str{schedule=ABaBBAb...AbBBBAc...ABBB.}\\
+\str{U=0.500 \ Us=0.200 \ P=1.560 \ bound=1.571 \ Usmax=0.208}\\
+\str{R\_a=1 \ R\_b=6 \ R\_c=4 \ feasible=yes \ first\_miss=none}}
+
+\sol{8. Deferrable}{\str{schedule=ABBaaAB.AbBBAcB.A...}\\
+\str{U=0.550 \ Us=0.250 \ P=1.625 \ bound=1.500 \ Usmax=0.167}\\
+\str{R\_a=2 \ R\_b=1 \ R\_c=4 \ feasible=yes \ first\_miss=none}\\
+At 4 the budget is replenished and A arrives with the same priority, but the server is already running and keeps the CPU. The test does not decide ($1.625 > 1.500$), but in the schedule no deadline is missed.}
+
+\sol{9. Sizing}{\str{U=0.389 \ Us=0.333 \ P=1.426}\\
+Polling: \str{bound=1.500 \ Usmax=0.403}: it passes, and $0.403 \cdot 6 = 2.42$ gives $C_s = 2$.\\
+Deferrable: \str{bound=1.400 \ Usmax=0.310}: unknown, and $0.310 \cdot 6 = 1.86$ gives $C_s = 1$.}
+\endgroup
+
+\clearpage
+\clearpage
+\section{Review sheet}
+\begin{center}\small
+\renewcommand{\arraystretch}{1.5}
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+\multicolumn{2}{@{}l}{\textbf{Formulas}} \\
+\midrule
+always & $d = a + D$ \quad $R = f - a$ \quad $L = f - d$ \quad $U = \sum C_i/T_i$ \quad $H = \mathrm{LCM}(T_i)$ \\
+Liu--Layland & $U \le n(2^{1/n} - 1)$: \ 0.828 ($n=2$), 0.780 (3), 0.757 (4), 0.693 ($\infty$) \\
+RTA & $R_i = C_i + \sum_{hp(i)} \lceil R_i/T_j \rceil\, C_j$, starting from $C_i$ \\
+EDF & $U \le 1$, if and only if \\
+servers & $P = \prod(U_i + 1)$ on the periodic tasks only, $U_s = C_s/T_s$ \\
+polling & $P \le \tfrac{2}{U_s+1}$ \qquad $\Usmax = \tfrac{2-P}{P}$ \\
+deferrable & $P \le \tfrac{U_s+2}{2U_s+1}$ \qquad $\Usmax = \tfrac{2-P}{2P-1}$ \\
+sizing & $T_s$ = shortest period; $C_s = \lfloor \Usmax \cdot T_s \rfloor$ \\
+\midrule
+\multicolumn{2}{@{}l}{\textbf{What to conclude}} \\
+\midrule
+$U > 1$ & not feasible with any algorithm \\
+bound exceeded, $U \le 1$ & unknown: RTA for RM, while EDF is feasible \\
+failed server test & unknown \\
+EDD or Horn with $\Lmax > 0$ & no schedule meets all the deadlines \\
+\midrule
+\multicolumn{2}{@{}l}{\textbf{Who runs}} \\
+\midrule
+ties & the one already running; if none of them is running, the lowest letter \\
+server against task, same $T$ & the task, unless the server is already running \\
+polling & budget lost if the queue is empty at the activation or when it becomes empty \\
+deferrable & budget kept until the end of the period, never accumulated \\
+late job & continues to the end; report the first missed deadline \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\end{compact}

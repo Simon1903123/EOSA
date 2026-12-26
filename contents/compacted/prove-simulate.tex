@@ -1,0 +1,426 @@
+\begin{compact}[Appendix]{1}
+\renewcommand{\thechapter}{\Alph{chapter}}
+\chapter{Two mock exams of the first part}
+\srcnote{\dimmed{exercises invented by me}; format described in class on 9, 10 and 17 December (week 13, ``What the first part looks like''); duration and maximum score from \texttt{Exam.md}, ``Structure''}
+
+The two mock exams follow the format that the prof described: \textbf{five exercises in 60 minutes}, one on scheduling, one on semaphores and three that rotate, each with a story, a reference card and answers in an \textbf{exact format}, because the marking is automatic.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}c L L@{}}
+\toprule
+& \textbf{mock exam 1} & \textbf{mock exam 2} \\
+\midrule
+1 & scheduling: rate monotonic and RTA (week 6) & scheduling: shared resource and inheritance (week 9) \\
+2 & graph with semaphores, binary semaphore (week 8) & bounded buffer, full queue (weeks 8, 12) \\
+3 & paging and EAT (week 4) & RAM and heap budget (week 12) \\
+4 & FAT12 (week 11) & registers and NVIC (week 3) \\
+5 & timer, tick, latency (week 10) & inodes and write amplification (week 11) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{rulebox}[How to use them]
+\begin{itemize}
+\item Set a timer to \textbf{60 minutes}, only paper and calculator, no notes: 10 minutes to read the cards, then \textbf{10 minutes per exercise}. If you get stuck, go to the next one.
+\item Each mock exam has \textbf{18 answers}: count \textbf{1 point} for every answer identical to the solution, spaces and capitals included, and you have a mark out of 18. The real points are not known: this division is my own choice. A wrong answer loses no points, so \textbf{leave nothing blank}.
+\item Do one halfway through your revision and one in the last days. The real mock exam of 17 December is in week 13.
+\end{itemize}
+\end{rulebox}
+\textbf{Checks}: schedules, $R$ and $B$ with schedsim; the outputs of the programs in QEMU; the other calculations with a script. They do not cover everything: for toolchain, boot, system calls and MPU use the True or false tables and the exercises of the single weeks.
+
+% -------------------------------------------------------------- MOCK EXAM 1
+\clearpage
+\section{Mock exam 1}
+\examexer{1}{The greenhouse drone (scheduling)}
+\begin{refcard}
+Rate monotonic, preemptive, integer time, $D = T$, first release of every task at 0. Same period: the lower identifier has the higher priority. Schedule: one character per time unit, \cc{.} for an idle slot.
+
+Sufficient test: $U \leq n\,(2^{1/n} - 1)$, that is 1.000, 0.828, 0.780, 0.757 for $n = 1, \dots, 4$. Exact test: $R_i = C_i + \sum_{j \in hp(i)} \lceil R_i / T_j \rceil\, C_j \leq T_i$.
+\end{refcard}
+A small drone flies over a greenhouse and takes pictures of the plants. Its processor runs three periodic tasks. Task A keeps the drone stable: it needs 2~ms of CPU every 5~ms. Task B reads the distance sensors, 2~ms every 8~ms. Task C compresses the pictures, 4~ms every 20~ms. The battery lasts 25 minutes, and the radio is switched off during the flight.
+
+\subq{a} Write the schedule of the first 20~ms.
+\answ{20 characters, no spaces}
+\subq{b} Compute $U$. What does the sufficient test say about the set: \cc{yes}, \cc{no} or \cc{unknown}?
+\answ{U with 3 decimals, comma, word}
+\subq{c} Compute the worst-case response time of C with the exact test.
+\answ{integer, ms}
+\subq{d} A better compression needs more CPU time. What is the largest integer $C_C$ for which no deadline is missed?
+\answ{integer, ms}
+
+\examexer{2}{The pizza machine (semaphores)}
+\begin{refcard}
+\cc{wait(s)}: takes a token, or blocks if there is none. \cc{signal(s)}: adds a token, or wakes a waiting task.
+
+FreeRTOS: a higher number is a higher priority. \cc{xSemaphoreCreateBinary()} creates an empty semaphore that holds at most \textbf{one} token. \cc{xSemaphoreTake(s, portMAX\_DELAY)} waits without a limit. \cc{xSemaphoreGive(s)} never waits.
+\end{refcard}
+An automatic machine prepares one pizza at a time, for ever. Task A spreads the dough. Then B (tomato), C (cheese) and D (which prepares the box) work \textbf{in parallel}. When \textbf{all three} have finished, E bakes the pizza. Then \textbf{only one} of F (delivery) and G (counter) takes it, whichever is free. Only at that point can A start the next pizza. Every task is an infinite loop that waits at the beginning, does its work, and signals at the end.
+
+\subq{a} What is the smallest number of semaphores?
+\answ{integer}
+\subq{b} How many tokens does the semaphore of A have at the start, and how many \cc{wait} does E execute in each round?
+\answ{two integers, comma, no spaces}
+
+The machine has a door with a lamp. The two tasks below are the only ones, and both are ready at the start. \cc{print} writes one character and never blocks.
+\begin{ccode}
+s = xSemaphoreCreateBinary();                 /* in main */
+
+void door(void *arg) {
+    for (int i = 0; i < 3; i++) { print('a' + i); xSemaphoreGive(s); }
+    vTaskSuspend(NULL);
+}
+void lamp(void *arg) {
+    for (;;) { xSemaphoreTake(s, portMAX_DELAY); print('X'); }
+}
+\end{ccode}
+\subq{c} \cc{door} has priority 1, \cc{lamp} priority 2. What is printed?
+\answ{all the characters, no spaces}
+\subq{d} \cc{door} has priority 2, \cc{lamp} priority 1. What is printed?
+\answ{all the characters, no spaces}
+
+\examexer{3}{The museum tablet (virtual memory)}
+\begin{refcard}
+32-bit virtual address: 10 bits of directory index, 10 bits of table index, 12 bits of offset. Every entry has 4 bytes. PTBR is the address of the page directory. The entries below are valid; ignore their flags.
+
+With a two-level table a TLB hit costs one memory access, a miss costs three. Slowdown = EAT divided by the time of one access, minus 1.
+\end{refcard}
+A tablet guides the visitors of a museum. When a visitor opens the map of the second floor, the application reads the virtual address \cc{0x00C04B2C}. The operating system has \cc{PTBR = 0x00200000}, and this is a part of the memory:
+\begin{shcode}
+address      content            address      content
+0x00200008   0x00300000         0x00310004   0x0009A000
+0x0020000C   0x00310000         0x00310010   0x0007E000
+0x00300010   0x0005C000         0x00310030   0x000C4000
+\end{shcode}
+\subq{a} Which physical address is read?
+\answ{\cc{0x} and 8 hexadecimal digits, capital letters}
+\subq{b} One memory access takes 60~ns, and the TLB hit ratio is 0.95. Compute the EAT.
+\answ{ns, one decimal}
+\subq{c} What is the smallest hit ratio that keeps the slowdown at most 3\%?
+\answ{three decimals}
+
+\examexer{4}{The trail camera (file systems)}
+\begin{refcard}
+FAT12: entry $n$ is in the two bytes at offset $\lfloor 3n/2 \rfloor$, little endian. If $n$ is even take the low 12 bits, if odd the high 12 bits. \cc{000}: free cluster. \cc{FF8}--\cc{FFF}: last cluster of the file.
+
+The first data cluster is number 2. A root directory entry has 32 bytes.
+\end{refcard}
+A camera in a forest saves its pictures on a memory card. A ranger finds a card with a small text file, \cc{NOTES.TXT}, of \textbf{1\,800 bytes}, which starts at cluster \textbf{3}. The card has 512-byte sectors, 1 sector per cluster, 1 reserved sector, 2 FATs of 9 sectors and 224 root entries. The FAT begins with:
+\begin{shcode}
+f0 ff ff ff 4f 00 07 f0 ff 00 50 00 00 f0 ff
+\end{shcode}
+\subq{a} Write the clusters of \cc{NOTES.TXT}, in the order of the file.
+\answ{numbers separated by commas, no spaces}
+\subq{b} Which clusters from 2 to 9 are free?
+\answ{increasing order, commas, no spaces}
+\subq{c} How many bytes can be added to the file without allocating a new cluster?
+\answ{integer}
+\subq{d} Which sector of the card contains byte 1\,100 of the file (the first is byte 0), and at which offset in the sector?
+\answ{sector, comma, offset}
+
+\examexer{5}{The heart monitor (time and interrupts)}
+\begin{refcard}
+Timer: $\text{period} = (\cc{LOAD} + 1) \cdot \text{prescaler} / \text{clock}$. The counter has 16 bits. Prescaler: 1, 16 or 256; use the smallest one that works.
+
+Hardware entry of an interrupt: 12 cycles. The deferred work starts after the masked time, the entry, the handler and the context switch.
+\end{refcard}
+A bracelet measures the heart rate. Its microcontroller runs at \textbf{16~MHz}, and a hardware timer starts a measurement every \textbf{20~ms}. FreeRTOS runs with a tick of 1~kHz, and the handler of the tick takes 8~\textmu s.
+
+\subq{a} Which prescaler and which value of \cc{LOAD}?
+\answ{prescaler, comma, LOAD}
+\subq{b} How much CPU time does the tick take, in percent?
+\answ{one decimal, without \%}
+\subq{c} The longest critical section is 400 cycles, the timer handler 108 cycles, the context switch 120 cycles. The handler wakes the task with the highest priority. In the worst case, after how long does the task start?
+\answ{integer, \textmu s}
+
+% -------------------------------------------------------- SOLUTIONS 1
+\clearpage
+\section{Solutions of mock exam 1}
+\begin{center}\small
+\begin{tabular}{@{}cllll@{}}
+\toprule
+& \textbf{a} & \textbf{b} & \textbf{c} & \textbf{d} \\
+\midrule
+1 & \str{AABBCAACBBAACC.AABB.} & \str{0.850,unknown} & \str{14} & \str{6} \\
+2 & \str{6} & \str{1,3} & \str{aXbXcX} & \str{abcX} \\
+3 & \str{0x0007EB2C} & \str{66.0} & \str{0.985} & \\
+4 & \str{3,4,7,5} & \str{6,8} & \str{248} & \str{38,76} \\
+5 & \str{16,19999} & \str{0.8} & \str{40} & \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Exercise 1.} From the story you only need the three pairs $(C, T)$: A(2,\,5), B(2,\,8), C(4,\,20). Shorter period = higher priority: A, B, C.
+
+(a) Slot by slot:
+\Gantt[rel={A/5,B/8,C/20}]{A,B,C}{AABBCAACBBAACC.AABB.}
+\begin{itemize}
+\item 0--2 A, 2--4 B, then C, which at 5 is preempted by the new A.
+\item At 7 C resumes for one slot; at 8 B arrives (8--10), at 10 A arrives (10--12).
+\item 12--14 C finishes; 14 idle; at 15 A, at 16 B arrives and waits until 17; 19 idle.
+\end{itemize}
+(b) $U = 2/5 + 2/8 + 4/20 = 0.4 + 0.25 + 0.2 = \mathbf{0.850}$. It is above 0.780 but not above 1: the sufficient test \textbf{does not decide}, so \cc{unknown}. Answering \cc{no} is the typical mistake.
+
+(c) $R_C$: start from $4 + 2 + 2 = 8$. On the left the value, on the right the next one:
+\begin{center}\small
+\begin{tabular}{@{}cl@{}}
+\toprule
+8 & $4 + \ceil{8/5} \cdot 2 + \ceil{8/8} \cdot 2 = 4 + 4 + 2 = 10$ \\
+10 & $4 + \ceil{10/5} \cdot 2 + \ceil{10/8} \cdot 2 = 4 + 4 + 4 = 12$ \\
+12 & $4 + \ceil{12/5} \cdot 2 + \ceil{12/8} \cdot 2 = 4 + 6 + 4 = 14$ \\
+14 & $4 + \ceil{14/5} \cdot 2 + \ceil{14/8} \cdot 2 = 4 + 6 + 4 = \mathbf{14}$, stop \\
+\bottomrule
+\end{tabular}
+\end{center}
+It is also the time at which C finishes in the schedule.
+
+(d) Up to 20 A takes $4 \cdot 2 = 8$ slots and B $3 \cdot 2 = 6$: $20 - 14 = \mathbf{6}$ are left for C. Check with RTA: $C_C = 6$ gives $R_C = 20 \leq 20$, $C_C = 7$ gives $R_C = 21$, miss. It is enough to count the free slots of the schedule: the 4 of C plus the 2 idle ones.
+
+\medskip
+\textbf{Exercise 2.} (a) One semaphore per task, except the branches of a choice, which share one: A, B, C, D, E and \textbf{only one} for F and G. Total \textbf{6}.
+\begin{ccode}
+semaphore sA = 1, sB = 0, sC = 0, sD = 0, sE = 0, sFG = 0;
+A: wait(sA);                      spread;   signal(sB); signal(sC); signal(sD);
+B: wait(sB);                      tomato;   signal(sE);      /* C, D: the same */
+E: wait(sE); wait(sE); wait(sE);  bake;     signal(sFG);
+F: wait(sFG);                     deliver;  signal(sA);      /* G: the same */
+\end{ccode}
+(b) A is signalled by \textbf{only one} of F and G: one wait, and to start the first time it needs \textbf{1} token. E waits for B, C and D: \textbf{3} waits.
+
+(c) \cc{lamp} starts first and blocks. \cc{door} prints \cc{a} and gives: \cc{lamp} is more urgent and starts \textbf{at once}, prints \cc{X} and blocks again. The same three times: \res{aXbXcX}.
+
+(d) \cc{door} is never preempted: it prints \cc{abc} and gives three times, but the binary semaphore holds \textbf{only one} token. The other two are lost, and \cc{lamp} prints once: \res{abcX}. With \cc{xSemaphoreCreateCounting(3, 0)} it would be \cc{abcXXX} (tried in QEMU).
+
+\medskip
+\textbf{Exercise 3.} (a) The last three digits are the offset, \cc{0xB2C}. Page number \cc{0x00C04} = 3\,076: directory $3\,076 / 1\,024 = 3$, table $3\,076 \bmod 1\,024 = 4$.
+\begin{enumerate}
+\item Directory: \cc{0x00200000} + $3 \cdot 4$ = \cc{0x0020000C}, it contains \cc{0x00310000}.
+\item Table: \cc{0x00310000} + $4 \cdot 4$ = \cc{0x00310010}, it contains \cc{0x0007E000}.
+\item Frame + offset = \res{0x0007EB2C}.
+\end{enumerate}
+The other lines are distractions: \cc{0x00310004} is index 4 without multiplying by the 4 bytes, \cc{0x00300010} comes from entry 2 of the directory.
+
+(b) $0.95 \cdot 60 + 0.05 \cdot 180 = 57 + 9 = \mathbf{66.0}$~ns.\quad (c) Slowdown $= 2(1 - h) \leq 0.03$, so $h \geq 1 - 0.015 = \mathbf{0.985}$.
+
+\medskip
+\textbf{Exercise 4.} Three bytes \cc{x y z} contain two entries: the even one is the \textbf{low} digit of \cc{y} followed by \cc{x}, the odd one is \cc{z} followed by the \textbf{high} digit of \cc{y}.
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{bytes} & \textbf{even entry} & \textbf{odd entry} \\
+\midrule
+\cc{f0 ff ff} & 0 = \cc{FF0} & 1 = \cc{FFF} (reserved) \\
+\cc{ff 4f 00} & 2 = \cc{FFF} & 3 = \cc{004} \\
+\cc{07 f0 ff} & 4 = \cc{007} & 5 = \cc{FFF} \\
+\cc{00 50 00} & 6 = \cc{000} & 7 = \cc{005} \\
+\cc{00 f0 ff} & 8 = \cc{000} & 9 = \cc{FFF} \\
+\bottomrule
+\end{tabular}
+\end{center}
+(a) 3 $\to$ 4 $\to$ 7 $\to$ 5 $\to$ end: \res{3,4,7,5}. Check: $\ceil{1\,800 / 512} = 4$ clusters. (b) The entries at zero: \res{6,8}. (c) $4 \cdot 512 - 1\,800 = \mathbf{248}$.
+
+(d) Before the data there are $1 + 2 \cdot 9 + 224 \cdot 32 / 512 = 1 + 18 + 14 = 33$ sectors. $1\,100 = 2 \cdot 512 + 76$: \textbf{third} cluster of the chain, that is \textbf{7}. Sector $33 + (7 - 2) = 38$, offset 76: \res{38,76}.
+
+\medskip
+\textbf{Exercise 5.} (a) $0.020 \cdot 16\,000\,000 = 320\,000$ cycles, more than 65\,536. With 16: $320\,000 / 16 = 20\,000$, it fits. \cc{LOAD} $= 20\,000 - 1$: \res{16,19999}.
+
+(b) $8 \cdot 10^{-6} \cdot 1\,000 = 0.008$, that is \textbf{0.8}\%.\quad (c) $400 + 12 + 108 + 120 = 640$ cycles, at $1/16$~\textmu s each: \textbf{40}~\textmu s.
+
+% -------------------------------------------------------------- MOCK EXAM 2
+\clearpage
+\section{Mock exam 2}
+\examexer{1}{The underwater robot (scheduling with a shared resource)}
+\begin{refcard}
+Fixed priorities, preemptive, integer time. Every job arrives once: arrival $a$, execution time $C$. ``S from $x$ for $y$'': the job needs S after $x$ units of its own execution, for $y$ units.
+
+Priority inheritance: a job that holds a resource runs at the highest priority among the jobs that it is blocking.
+\end{refcard}
+A robot inspects the hull of a ship. Three jobs run on its processor, and two of them use the same serial cable S to talk to the motors. C moves the arm; it has the lowest priority. B sends a picture to the surface; it has medium priority and does not use S. A avoids a collision, and has the highest priority.
+\begin{center}\small
+\begin{tabular}{@{}lcccl@{}}
+\toprule
+\textbf{job} & \textbf{arrival} & \textbf{C} & \textbf{priority} & \textbf{resource} \\
+\midrule
+A & 4 & 3 & high & S from 1 for 1 \\
+B & 5 & 4 & medium & none \\
+C & 0 & 7 & low & S from 2 for 4 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\subq{a} Write the schedule without any protocol.
+\answ{14 characters, no spaces}
+\subq{b} In (a), for how many slots does A wait for S, and in how many of them does B run?
+\answ{two integers, comma, no spaces}
+\subq{c} Write the schedule with priority inheritance.
+\answ{14 characters, no spaces}
+\subq{d} Give the blocking times $B_A$, $B_B$ and $B_C$ with priority inheritance.
+\answ{three integers, commas, no spaces}
+
+\examexer{2}{The post office (semaphores and queues)}
+\begin{refcard}
+\cc{wait(s)}: takes a token, or blocks if there is none; a blocked task has taken nothing. \cc{signal(s)}: adds a token, or wakes a waiting task.
+
+FreeRTOS: a higher number is a higher priority. \cc{xQueueSend(q, \&x, 0)} does not wait: if the queue is full it returns immediately, and the result is not \cc{pdPASS}. \cc{xQueueReceive(q, \&x, portMAX\_DELAY)} waits for an item.
+\end{refcard}
+In a sorting office, clerks put parcels on a shelf with \textbf{3 places}, and a driver takes them away. The program uses \cc{empty = 3}, \cc{full = 0}, \cc{mutex = 1}:
+\begin{ccode}
+clerk:   wait(empty); wait(mutex); put();  signal(mutex); signal(full);
+driver:  wait(full);  wait(mutex); take(); signal(mutex); signal(empty);
+\end{ccode}
+In the morning, in this order: a clerk puts a parcel, another one puts a parcel, a third parcel is put, the driver takes one, a clerk puts one more. All these operations are complete. Then a clerk starts to put another parcel, and blocks.
+
+\subq{a} What are the values of the three semaphores now?
+\answ{empty,full,mutex: three integers, no spaces}
+\subq{b} A colleague swaps the two \cc{wait} of the clerk, and the same things happen in the same order. While the clerk is blocked, the driver arrives. What are the values when nobody can go on?
+\answ{empty,full,mutex: three integers, no spaces}
+
+The shelf has a keypad and a display. The two tasks below are the only ones, both ready at the start; \cc{q} has \textbf{3 slots}. \cc{print} writes one character and never blocks.
+\begin{ccode}
+void keys(void *arg) {
+    for (int i = 1; i <= 5; i++)
+        if (xQueueSend(q, &i, 0) != pdPASS) print('!');
+    vTaskSuspend(NULL);
+}
+void display(void *arg) {
+    int n;
+    for (;;) { xQueueReceive(q, &n, portMAX_DELAY); print('0' + n); }
+}
+\end{ccode}
+\subq{c} \cc{keys} has priority 2, \cc{display} priority 1. What is printed?
+\answ{all the characters, no spaces}
+\subq{d} \cc{keys} has priority 1, \cc{display} priority 2. What is printed?
+\answ{all the characters, no spaces}
+
+\examexer{3}{The smart doorbell (memory budget)}
+\begin{refcard}
+One stack word is 4 bytes. Heap block $= n + 8 + (8 - n \bmod 8)$ bytes for a request of $n$ bytes. A free block is split only if more than 16 bytes are left; the rest stays free in the same place.
+
+First fit: the first block that is large enough, from the lowest address. Best fit: the smallest block that is large enough.
+\end{refcard}
+A doorbell with a camera has \textbf{8\,192 bytes} of RAM. The system takes 1\,200 bytes, and the FreeRTOS heap 2\,048. Two tasks are created with \cc{xTaskCreateStatic}, with stacks of 160 and 128 words. A third task, for the night mode, is created with \cc{xTaskCreate}, with a stack of 100 words. A queue of 10 slots of 20 bytes is created with \cc{xQueueCreateStatic}. Every control block, of a task or of a queue, takes 72 bytes.
+
+\subq{a} How many bytes of RAM are reserved?
+\answ{integer}
+\subq{b} How many bytes of the heap does the third task take?
+\answ{integer}
+
+After some hours, the free blocks of the heap are 120, 72 and 200 bytes, in address order, separated by blocks in use. Three requests arrive, of \textbf{60}, \textbf{100} and \textbf{150} bytes, and nothing is freed.
+
+\subq{c} First fit: which free blocks are left at the end, in address order?
+\answ{sizes separated by commas, no spaces}
+\subq{d} Best fit: which free blocks are left at the end, in address order?
+\answ{sizes separated by commas, no spaces}
+
+\examexer{4}{The parking barrier (registers and interrupts)}
+\begin{refcard}
+IRQ $n$ is exception $16 + n$. The vector table starts at address 0, one word for each exception. The priority of IRQ $n$ is the byte at \cc{0xE000E400} $+\, n$; only the 3 most significant bits are implemented, so level $L$ is written as $L \cdot 32$.
+\end{refcard}
+A parking area has an automatic barrier, controlled by a Cortex-M3. When a car arrives, a sensor raises \textbf{IRQ 12}. The handler calls FreeRTOS, so its priority must be \textbf{level 6}.
+
+\subq{a} At which address of the vector table is the address of the handler?
+\answ{\cc{0x} and 2 hexadecimal digits}
+\subq{b} Which byte is written to set the priority, and at which address?
+\answ{\cc{0x} and 2 digits, comma, \cc{0x} and 8 digits, capital letters}
+\subq{c} The register of the motor contains \cc{0x000000B5}. The program sets bit 3, clears bits 5 and 4, and writes 2 in the field of bits 9:8. The other bits do not change. What is the new value?
+\answ{\cc{0x} and 3 hexadecimal digits, capital letters}
+
+\examexer{5}{The weather balloon (files and flash)}
+\begin{refcard}
+Inode: 12 direct pointers, 1 single indirect, 1 double indirect, 1 triple indirect. A pointer has 4 bytes. 1~KB $= 2^{10}$ bytes, 1~MB $= 2^{20}$ bytes.
+
+Write amplification: bytes programmed on the flash divided by bytes written by the file system.
+\end{refcard}
+A balloon measures the atmosphere and saves everything in one file of \textbf{3~MB}, on a file system with blocks of \textbf{2~KB}. The storage is a flash memory with 64 pages in each erase block.
+
+\subq{a} How many data blocks and how many index blocks does the file use?
+\answ{data, comma, index}
+\subq{b} The inode is already in memory, nothing else is. How many blocks are read to get byte 2\,000\,000?
+\answ{integer}
+\subq{c} The memory is almost full, and garbage collection always finds victims with 40 valid pages. What is the write amplification?
+\answ{three decimals}
+
+% -------------------------------------------------------- SOLUTIONS 2
+\clearpage
+\section{Solutions of mock exam 2}
+\begin{center}\small
+\begin{tabular}{@{}cllll@{}}
+\toprule
+& \textbf{a} & \textbf{b} & \textbf{c} & \textbf{d} \\
+\midrule
+1 & \str{CCCCABBBBCCAAC} & \str{6,4} & \str{CCCCACCAABBBBC} & \str{4,4,0} \\
+2 & \str{0,3,1} & \str{0,2,0} & \str{!!123} & \str{12345} \\
+3 & \str{4816} & \str{504} & \str{48,72,88} & \str{40} \\
+4 & \str{0x70} & \str{0xC0,0xE000E40C} & \str{0x28D} & \\
+5 & \str{1536,4} & \str{3} & \str{2.667} & \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Exercise 1.} (a) C takes S at tick 2 and will hold it for 4 slots of \textbf{its own}. At 4 A arrives, runs for one slot, at 5 asks for S and blocks. The most urgent ready task is B, which has just arrived:
+\Gantt[arr={A/4,B/5,C/0}]{A,B,C}{CCCCABBBBCCAAC}
+B runs 5--9, then C uses the two slots of S it still needs (9--11), then A finishes (11--13) and C ends the schedule.
+
+(b) A waits from 5 to 11: \textbf{6} slots, \textbf{4} of them because of B, which does not use S. It is \textbf{unbounded inversion}: with a longer B it would wait even more.
+
+(c) At 5, when A blocks, C \textbf{inherits} the high priority and goes ahead of B. At 7 it releases S and goes back to low:
+\Gantt[arr={A/4,B/5,C/0}]{A,B,C}{CCCCACCAABBBBC}
+Now A waits only from 5 to 7, 2 slots.
+
+(d) $B_A = \mathbf{4}$, the whole critical section of C. $B_B = \mathbf{4}$ even though B does not use S: it is \textbf{push-through}, because C goes ahead of it with the inherited priority. $B_C = \mathbf{0}$: there is nobody below C. The blocking time is the \textbf{worst} case, not the one of this schedule.
+
+\medskip
+\textbf{Exercise 2.} (a) A complete operation of the clerk does $-1$ on \cc{empty} and $+1$ on \cc{full}; that of the driver the opposite. \cc{mutex} always goes back to 1.
+\begin{center}\small
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+& start & clerk & clerk & clerk & driver & clerk & clerk blocked \\
+\midrule
+\cc{empty} & 3 & 2 & 1 & 0 & 1 & 0 & \textbf{0} \\
+\cc{full} & 0 & 1 & 2 & 3 & 2 & 3 & \textbf{3} \\
+\cc{mutex} & 1 & 1 & 1 & 1 & 1 & 1 & \textbf{1} \\
+\bottomrule
+\end{tabular}
+\end{center}
+The clerk stops at the \textbf{first} wait, \cc{empty}, and has not taken the mutex: \res{0,3,1}.
+
+(b) With the waits swapped the clerk takes the mutex first (\cc{mutex} = 0) and then blocks on \cc{empty}. The driver passes \cc{wait(full)} (\cc{full} = 2) and blocks on \cc{mutex}. Each one waits for the other, \textbf{deadlock}: \res{0,2,0}. The typical mistake is to leave \cc{full} = 3.
+
+(c) \cc{keys} runs all in one go: 1, 2 and 3 go in, 4 and 5 find the queue full and give two \cc{!}. Then \cc{display} prints what is there: \res{!!123}. The \textbf{new} ones are lost, not the old ones.
+
+(d) \cc{display} is already waiting on the empty queue: every send wakes it at once, so the queue never fills up: \res{12345}.
+
+\medskip
+\textbf{Exercise 3.} (a) The third task is \textbf{dynamic}: it is already inside the heap and is not added. System and heap: $1\,200 + 2\,048 = 3\,248$. Static tasks: $160 \cdot 4 + 72 = 712$ and $128 \cdot 4 + 72 = 584$. Queue: $10 \cdot 20 + 72 = 272$. Total $3\,248 + 712 + 584 + 272 = \mathbf{4\,816}$.
+
+(b) Two requests, both multiples of 8, so + 16: stack $400 + 16 = 416$, control block $72 + 16 = 88$. Total \textbf{504}.
+
+(c), (d) First the blocks: $60 + 8 + 4 = \mathbf{72}$, $100 + 8 + 4 = \mathbf{112}$, $150 + 8 + 2 = \mathbf{160}$.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}c L L@{}}
+\toprule
+\textbf{block} & \textbf{first fit $\to$ free} & \textbf{best fit $\to$ free} \\
+\midrule
+72 & splits 120, remainder 48 $\to$ 48, 72, 200 & takes 72 exactly $\to$ 120, 200 \\
+112 & splits 200, remainder 88 $\to$ 48, 72, 88 & all of 120, remainder 8 $\to$ 200 \\
+160 & \textbf{fails}: 208 free, the largest is 88 & splits 200, remainder 40 $\to$ 40 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+First fit fails because of \textbf{external fragmentation}: \res{48,72,88}. Best fit serves them all: \res{40}.
+
+\medskip
+\textbf{Exercise 4.} (a) Exception $16 + 12 = 28$, address $4 \cdot 28 = 112$ = \res{0x70}. (b) $6 \cdot 32 = 192$ = \cc{0xC0}, at address \cc{0xE000E400} + 12 = \cc{0xE000E40C}: \res{0xC0,0xE000E40C}. Careful: \textbf{one byte} per IRQ, so you add 12, not $12 \cdot 4$.
+
+(c) \cc{0xB5} = \cc{1011 0101}.
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+bit 3 to 1 & \cc{x |= 1u <{}< 3} & \cc{1011 1101} = \cc{0xBD} \\
+bits 5:4 to 0 & \cc{x \&= \textasciitilde(3u <{}< 4)} & \cc{1000 1101} = \cc{0x8D} \\
+field 9:8 = 2 & first clear, then \cc{x |= 2u <{}< 8} & \cc{10 1000 1101} = \res{0x28D} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\medskip
+\textbf{Exercise 5.} (a) Data: $3 \cdot 2^{20} / 2^{11} = \mathbf{1\,536}$ blocks. An index block contains $k = 2\,048 / 4 = 512$ pointers. After the 12 direct and the 512 of the single (\textbf{1} index block) $1\,536 - 524 = 1\,012$ are left for the double: $\ceil{1\,012 / 512} = 2$, plus \textbf{1} at the upper level. Index blocks: $1 + 2 + 1 = \mathbf{4}$: \res{1536,4}.
+
+(b) Block $\floor{2\,000\,000 / 2\,048} = 976$, beyond $12 + 512 = 524$: it is in the double. Two index blocks and the data block: \textbf{3}.
+
+(c) Every victim of 64 pages has 40 valid ones to copy and frees $64 - 40 = 24$: $WA = 64 / 24 = \mathbf{2.667}$.
+\end{compact}

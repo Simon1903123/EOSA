@@ -1,0 +1,192 @@
+% Style of the compact notes.
+% Load it only once in main.tex, right before \begin{document}:
+%     \input{contents/compacted/stile}
+% This file contains only definitions: everything that changes the look of the page is
+% inside the "compact" environment, so it applies only to the files in contents/compacted/.
+
+\usepackage{tabularx, multicol, xstring, environ}
+% tcolorbox loads the "verbatim" package, which changes the verbatim environment of the other chapters
+% (font size, and "\end{verbatim}}" on the same line): here the original is saved and then restored
+\makeatletter
+\def\compact@verb{verbatim,verbatim*,endverbatim,endverbatim*,@verbatim,verbatim@font,@vobeyspaces,@xobeysp}
+\@for\compact@m:=\compact@verb\do{%
+  \expandafter\let\csname compact@\compact@m\expandafter\endcsname\csname\compact@m\endcsname}
+\usepackage{tcolorbox}
+\@for\compact@m:=\compact@verb\do{%
+  \expandafter\let\csname\compact@m\expandafter\endcsname\csname compact@\compact@m\endcsname}
+\makeatother
+\tcbuselibrary{skins, breakable}
+\usetikzlibrary{arrows.meta, patterns, positioning, calc, decorations.pathreplacing}
+
+% ---- environment: \begin{compact}[label]{number} \chapter{...} ... \end{compact} ----
+\newcommand{\compactlabel}{Week}
+\fancypagestyle{compact}{\fancyhf{}\lhead{\small\nouppercase{\rightmark}}\rhead{\textbf{\thepage}}}
+\fancypagestyle{compactfirstpage}{\fancyhf{}\rhead{\textbf{\thepage}}\renewcommand{\headrulewidth}{0pt}}
+\makeatletter
+% table of contents: under "Compact notes" only chapters and sections are shown
+\newcommand{\compacttoc}{\c@tocdepth=1\relax
+  \let\compact@section\l@section
+  \def\l@section{\@dottedtocline{1}{1.5em}{3em}}}
+\newcommand{\compacttocend}[1]{\c@tocdepth=#1\relax \let\l@section\compact@section}
+% names used by the first version: they may still be in the old .toc file of the last build
+\providecommand{\compattaindice}{\compacttoc}
+\providecommand{\finecompattaindice}{\compacttocend}
+\newif\ifcompactfirst \compactfirsttrue
+\newenvironment{compact}[2][Week]{%
+  \clearpage
+  \selectlanguage{english}%
+  \ifcompactfirst % entry in the table of contents, before the first compact chapter
+    \global\compactfirstfalse
+    \phantomsection\addcontentsline{toc}{part}{Compact notes}%
+  \fi
+  \addtocontents{toc}{\protect\compacttoc}%
+  % numbering: "Week N", without changing that of the full chapters
+  \edef\compact@chapter{\the\c@chapter}%
+  \setcounter{chapter}{#2}\addtocounter{chapter}{-1}%
+  \renewcommand{\compactlabel}{#1}%
+  \renewcommand{\theHchapter}{compact.#1.\arabic{chapter}}%
+  \@openrightfalse
+  % headers
+  \let\ps@plain\ps@compactfirstpage
+  \pagestyle{compact}%
+  \renewcommand{\chaptermark}[1]{\markboth{##1}{\compactlabel{} \thechapter{} -- ##1}}%
+  % spacing
+  \raggedbottom
+  \setlength{\parindent}{0pt}\setlength{\parskip}{6pt plus 1pt}%
+  \setlength{\emergencystretch}{3em}%
+  \setlist{itemsep=2pt, topsep=2pt, parsep=1pt, leftmargin=*}%
+  \captionsetup{font=small, labelfont=bf, skip=5pt}%
+  \renewcommand{\arraystretch}{1.18}%
+  \@beginparpenalty=10000 % the sentence that introduces a list or a table stays with it
+  % code
+  \lstset{basicstyle=\ttfamily\footnotesize, columns=fullflexible, keepspaces=true, breaklines=true,
+    upquote=true, showstringspaces=false, frame=l, framerule=1.2pt, rulecolor=\color{black!25},
+    framexleftmargin=4pt, xleftmargin=10pt, aboveskip=6pt, belowskip=4pt,
+    keywordstyle=\color{blue!50!black}\bfseries, commentstyle=\color{green!35!black}\itshape,
+    stringstyle=\color{red!50!black},
+    literate={à}{{\`a}}1 {è}{{\`e}}1 {é}{{\'e}}1 {ì}{{\`i}}1 {ò}{{\`o}}1 {ù}{{\`u}}1 {È}{{\`E}}1}%
+  \patchcmd{\lst@Init}{\penalty-50\relax}{\penalty\@M\relax}{}{}%
+  \lst@AddToHook{EveryPar}{\ifnum\value{lstnumber}<4 \vadjust{\penalty\@M}\fi}%
+  % chapter title
+  \def\@makechapterhead##1{\vspace*{-10pt}%
+    {\parindent\z@ \raggedright \normalfont\bfseries \interlinepenalty\@M
+     {\large\color{black!60}\compactlabel{} \thechapter\strut\par}\nobreak\vskip 2pt
+     \LARGE ##1\strut\par\nobreak\vskip 14pt}}%
+  % section titles: as in the class, with a \strut
+  \renewcommand{\section}{\@startsection{section}{1}{\z@}{-3.5ex \@plus -1ex \@minus -.2ex}%
+    {2.3ex \@plus .2ex}{\normalfont\Large\bfseries\strut}}%
+  \renewcommand{\subsection}{\@startsection{subsection}{2}{\z@}{-3.25ex\@plus -1ex \@minus -.2ex}%
+    {1.5ex \@plus .2ex}{\normalfont\large\bfseries\strut}}%
+}{%
+  \clearpage
+  \addtocontents{toc}{\protect\compacttocend{\the\c@tocdepth}}%
+  \setcounter{chapter}{\compact@chapter}%
+}
+\makeatother
+
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+% ---- boxes ----
+\newtcolorbox{rulebox}[1][Rule]{enhanced, breakable, colback=blue!4, colframe=blue!45!black,
+  fonttitle=\bfseries\small, title={#1}, boxrule=0.5pt, arc=2pt, left=6pt, right=6pt, top=3pt, bottom=3pt}
+\newtcolorbox{pitfallbox}[1][Pitfalls]{enhanced, breakable, colback=red!4, colframe=red!55!black,
+  fonttitle=\bfseries\small, title={#1}, boxrule=0.5pt, arc=2pt, left=6pt, right=6pt, top=3pt, bottom=3pt}
+\newtcolorbox{answerbox}[1][Answer]{enhanced, breakable, colback=green!4, colframe=green!35!black,
+  fonttitle=\bfseries\small, title={#1}, boxrule=0.5pt, arc=2pt, left=6pt, right=6pt, top=3pt, bottom=3pt}
+
+% reference to the sources: \srcnote{section of the full notes / file of the prof}
+\newcommand{\srcnote}[1]{\nopagebreak{\footnotesize\leavevmode\color{black!55}\textit{Source: #1}\par}\nopagebreak}
+\newcommand{\Ulub}{U_{lub}}
+\newcommand{\Lmax}{L_{max}}
+\newcommand{\Usmax}{U_{s,max}}
+\newcommand{\ceil}[1]{\left\lceil #1 \right\rceil}
+\newcommand{\floor}[1]{\left\lfloor #1 \right\rfloor}
+
+% ---- Gantt: \Gantt[options]{rows}{schedule} -------------------------------------
+%  e.g. \Gantt[rel={A/4,B/6}, miss={B/7}]{A,B}{AABBBAAB..}
+%  rel: periodic releases id/T    arr: arrivals id/t     dl: deadline id/t
+%  miss: missed deadline id/t     budget: one digit per slot   srv: period of the server
+\definecolor{gA}{RGB}{31,119,180}\definecolor{gB}{RGB}{230,159,0}\definecolor{gC}{RGB}{0,140,100}
+\definecolor{gD}{RGB}{130,80,160}\definecolor{gE}{RGB}{120,120,120}
+\definecolor{ga}{RGB}{213,94,0}\definecolor{gb}{RGB}{150,50,120}\definecolor{gc}{RGB}{190,40,50}\definecolor{gd}{RGB}{90,90,160}
+\pgfkeys{/gantt/.is family, /gantt,
+  rel/.store in=\Grel, arr/.store in=\Garr, dl/.store in=\Gdl, miss/.store in=\Gmiss,
+  budget/.store in=\Gbud, srv/.store in=\Gsrv, max/.store in=\Gmaxu, step/.store in=\Gstep}
+\newcommand{\Gantt}[3][]{%
+  \begingroup
+  \pgfkeys{/gantt, rel={}, arr={}, dl={}, miss={}, budget={}, srv=0, max=0.62, step=2, #1}%
+  \StrLen{#3}[\Gn]%
+  \pgfmathsetmacro{\Gu}{min(\Gmaxu, 13.2/\Gn)}%
+  \begin{center}\begin{tikzpicture}[x=\Gu cm, y=0.62cm, font=\footnotesize]
+    \foreach \r [count=\k] in {#2} { \global\let\Glast\k
+      \node[anchor=east] at (-0.25,-\k+0.32) {\texttt{\r}};
+      \draw[black!30] (0,-\k) -- (\Gn,-\k);
+      \foreach \i in {1,...,\Gn} {%
+        \StrChar{#3}{\i}[\Gch]%
+        \IfStrEq{\Gch}{\r}{\fill[g\r!75] (\i-1,-\k) rectangle (\i,-\k+0.66);
+             \draw[white, line width=0.4pt] (\i-1,-\k) rectangle (\i,-\k+0.66);}{}}
+      \foreach \j/\T in \Grel {\IfStrEq{\j}{\r}{%
+         \pgfmathtruncatemacro{\Gm}{floor((\Gn)/\T)}%
+         \foreach \q in {0,...,\Gm} {\draw[-{Stealth[length=3pt]}, black!75, line width=0.6pt] (\q*\T,-\k-0.02) -- (\q*\T,-\k+0.86);}}{}}
+      \foreach \j/\t in \Garr {\IfStrEq{\j}{\r}{\draw[-{Stealth[length=3pt]}, black!75, line width=0.6pt] (\t,-\k-0.02) -- (\t,-\k+0.86);}{}}
+      \foreach \j/\t in \Gdl {\IfStrEq{\j}{\r}{\draw[{Stealth[length=3pt]}-, red!70!black, line width=0.6pt] (\t,-\k+0.02) -- (\t,-\k+0.86);}{}}
+      \foreach \j/\t in \Gmiss {\IfStrEq{\j}{\r}{\node[red!80!black, fill=white, circle, draw=red!80!black, line width=0.5pt, font=\bfseries\footnotesize, inner sep=0.3pt] at (\t,-\k+0.36) {$\boldsymbol{\times}$};}{}}
+    }
+    \pgfmathtruncatemacro{\Gc}{\Glast+1}
+    \node[anchor=east] at (-0.25,-\Gc+0.32) {\textsf{CPU}};
+    \foreach \i in {1,...,\Gn} {\StrChar{#3}{\i}[\Gch]
+      \draw[black!25] (\i-1,-\Gc) rectangle (\i,-\Gc+0.7);
+      \node[inner sep=0pt] at (\i-0.5,-\Gc+0.35) {\texttt{\Gch}};}
+    \IfStrEq{\Gbud}{}{\let\Ge\Gc}{%
+      \pgfmathtruncatemacro{\Ge}{\Gc+1}%
+      \node[anchor=east] at (-0.25,-\Ge+0.32) {\textsf{budget}};
+      \foreach \i in {1,...,\Gn} {\StrChar{\Gbud}{\i}[\Gch]
+        \node[inner sep=0pt, black!65] at (\i-0.5,-\Ge+0.35) {\texttt{\Gch}};}
+      \pgfmathtruncatemacro{\Gm}{floor((\Gn-0.01)/\Gsrv)}
+      \foreach \q in {0,...,\Gm} {\draw[black!75, line width=0.9pt] (\q*\Gsrv,-\Ge) -- (\q*\Gsrv,-\Ge+0.72);}}
+    \pgfmathtruncatemacro{\Gm}{floor(\Gn/\Gstep)}
+    \foreach \q in {0,...,\Gm} {\pgfmathtruncatemacro{\Gt}{\q*\Gstep}
+      \node[anchor=north, font=\scriptsize, inner sep=1.5pt] at (\Gt,-\Ge-0.02) {\Gt};}
+  \end{tikzpicture}\end{center}
+  \endgroup}
+
+% ---- figures: \compactfig[width]{file}{caption} ----
+\newcommand{\compactfig}[3][0.95]{\par\addvspace{6pt}\noindent\begin{minipage}{\textwidth}\centering
+  \includegraphics[width=#1\textwidth]{images/compacted/#2}\\[2pt]
+  {\small\leavevmode\color{black!70}#3\par}\end{minipage}\par\addvspace{8pt}}
+
+% ---- questions, exercises, solutions ----
+\makeatletter\newcommand{\keeproom}[1]{\if@nobreak\else\needspace{#1\baselineskip}\fi}\makeatother
+\newcommand{\qa}[2]{\keeproom{4}\textbf{#1}\par\nobreak{\selectlanguage{english}#2\par}\medskip}
+\newcommand{\exer}[2]{\keeproom{5}\textbf{Exercise #1} \hfill{\footnotesize\color{black!55}\textit{#2}}\par\nobreak}
+\newcommand{\choices}[4]{\par\nobreak\begin{tabularx}{\linewidth}{@{}L@{\hspace{8pt}}L@{}}(a) #1 & (b) #2 \\ (c) #3 & (d) #4\end{tabularx}}
+\newcommand{\set}[1]{{\small\ttfamily #1\par}}
+\newcommand{\sol}[2]{\keeproom{4}\textbf{#1}\par #2\par\medskip}
+\newcommand{\soln}[2]{\keeproom{3}\textbf{#1.}\enspace #2\par}
+\newcommand{\str}[1]{\texttt{#1}}
+\newcommand{\dimmed}[1]{\textcolor{black!60}{#1}}
+
+% review sheet, and true/false table: rows  n & statement & answer \\
+\NewEnviron{reviewsheet}{\clearpage\section{Review sheet}\begin{center}\small\renewcommand{\arraystretch}{1.3}%
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.3cm} L@{}}\toprule\BODY\bottomrule\end{tabularx}\end{center}}
+\newcommand{\fsec}[1]{\multicolumn{2}{@{}l}{\textbf{#1}}\\ \midrule}
+\newcommand{\fseg}[1]{\midrule\multicolumn{2}{@{}l}{\textbf{#1}}\\ \midrule}
+\NewEnviron{truefalse}{\begin{center}\small\begin{tabularx}{\textwidth}{@{}r L@{\hspace{10pt}} >{\raggedright\arraybackslash}p{5.6cm}@{}}
+\toprule & \textbf{statement} & \textbf{answer} \\ \midrule \BODY \bottomrule\end{tabularx}\end{center}}
+
+% ---- mock exams ----
+\newtcolorbox{refcard}{enhanced, breakable, colback=black!3, colframe=black!45,
+  fonttitle=\bfseries\small, title={Card: reference material}, fontupper=\small, boxrule=0.5pt, arc=2pt, left=6pt, right=6pt, top=3pt, bottom=3pt}
+\newcommand{\answ}[1]{\par\nobreak{\small Answer \textit{(#1)}: \underline{\hspace{4.2cm}}\par}\medskip}
+\newcommand{\examexer}[2]{\needspace{12\baselineskip}\subsection*{Exercise #1. #2}}
+\newcommand{\subq}[1]{\keeproom{3}\textbf{(#1)}\enspace}
+\newcommand{\res}[1]{\fbox{\str{#1}}}
+
+% ---- code ----
+\lstdefinestyle{c}{language=C, morekeywords={uint32_t,uint16_t,uint8_t,int32_t,size_t,bool,volatile,TickType_t,BaseType_t,UBaseType_t,TaskHandle_t,QueueHandle_t,SemaphoreHandle_t,TimerHandle_t,EventGroupHandle_t}}
+\lstdefinestyle{asm}{language={}, morecomment=[l]{@}, morecomment=[s]{/*}{*/}}
+\lstdefinestyle{sh}{language={}, morecomment=[l]{\#}}
+\lstnewenvironment{ccode}{\lstset{style=c}}{\csname @nobreakfalse\endcsname}
+\lstnewenvironment{asmcode}{\lstset{style=asm}}{\csname @nobreakfalse\endcsname}
+\lstnewenvironment{shcode}{\lstset{style=sh}}{\csname @nobreakfalse\endcsname}
+\newcommand{\cc}[1]{\texttt{#1}}

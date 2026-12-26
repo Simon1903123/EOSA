@@ -1,0 +1,308 @@
+\begin{compact}{1}
+\chapter{Embedded OS and toolchain}
+
+Two topics: what makes an embedded operating system different, and how a C file becomes a program that runs on a microcontroller with no operating system.
+
+\section{What is an embedded OS}
+\srcnote{week 1 notes, ``What is an Embedded Operating System?'' and ``Operating System Architectures''; week 1 self-assessment, 1--3}
+
+An \textbf{embedded OS} is a specialised operating system, built to run \textbf{a fixed workload} on \textbf{a specific device}. A \textbf{general-purpose} system (Linux, Windows) does the opposite: it runs any application on many different machines.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L L@{}}
+\toprule
+& \textbf{general-purpose OS} & \textbf{RTOS} & \textbf{bare metal} \\
+\midrule
+what runs & many processes, created at run time & a few tasks, a fixed set & one \cc{main()} with a loop and interrupts \\
+scheduling & throughput and fairness & priority-based, preemptive & none \\
+timing & best effort & \textbf{bounded and predictable} latency & up to you \\
+memory & MMU, isolated processes & often no protection & no protection \\
+examples & Linux, Windows & FreeRTOS, VxWorks & firmware with no OS \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The four properties of an embedded system:
+\begin{itemize}
+\item \textbf{Scarce resources}: kilobytes of RAM and Flash, milliwatts of power.
+\item \textbf{Determinism}: a correct but late result is an error (airbag). The worst case matters, not the average speed.
+\item \textbf{Flat memory}: no virtual memory; kernel, drivers and tasks share the physical address space and live in a single image.
+\item \textbf{Static configuration}: tasks and memory are decided at compile time, \cc{malloc} is rarely used.
+\end{itemize}
+
+\subsection*{Three operating system architectures}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L L@{}}
+\toprule
+& \textbf{monolithic} & \textbf{microkernel} & \textbf{flat} \\
+\midrule
+structure & the whole system (scheduler, memory, file system, drivers) in one privileged program & only scheduling, basic memory management and IPC in the kernel; everything else is an isolated user process & kernel, drivers and application in a single image, with no layers \\
+pros & \textbf{fast}: components call each other directly & \textbf{contains faults}: a crashed driver restarts on its own & maximum speed, simple \\
+cons & a crashed driver stops everything & \textbf{slow}: many IPCs and context switches & no isolation: one wrong pointer corrupts everything; one stuck task stops the CPU; scales badly \\
+examples & Linux, Windows & QNX, seL4 \dimmed{(added by me)} & scratch-OS \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{In the course}: we start from \textbf{scratch-OS}, flat and written by hand, to see every step. Then we use \textbf{FreeRTOS}, a real RTOS with a small kernel, closer to the microkernel philosophy; by default, however, it does not protect memory. The mechanisms are built by hand in this order: reset, memory initialisation, application start, events and scheduling, synchronization.
+
+\section{The machine: Cortex-M3 and QEMU}
+\srcnote{week 1 notes, ``The Target Machine: Cortex-M3 and QEMU''}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{microcontroller (MCU)} & \textbf{desktop CPU} \\
+\midrule
+integration & CPU, RAM, Flash and peripherals \textbf{on the same chip} & only the CPU; RAM and I/O are external \\
+addresses & \textbf{a single physical map} for code, data and peripherals & virtual, with an MMU \\
+hardware & a peripheral is a memory address to read or write & goes through the system drivers \\
+start-up & at reset it reads the vector table and starts & BIOS/UEFI, then a bootloader \\
+clock, power & tens or hundreds of MHz, a few mW & GHz, many W \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The course uses \textbf{QEMU}, an emulator, with the \cc{mps2-an385} board, which contains an \textbf{ARM Cortex-M3}.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}lllL@{}}
+\toprule
+\textbf{memory} & \textbf{start} & \textbf{size} & \textbf{contents} \\
+\midrule
+FLASH (non-volatile) & \cc{0x00000000} & 4 MiB & vector table, \cc{.text}, \cc{.rodata}, initial values of \cc{.data} \\
+SRAM (volatile) & \cc{0x20000000} & 4 MiB & \cc{.data}, \cc{.bss}, heap, stack \\
+\bottomrule
+\end{tabularx}
+\end{center}
+The stack starts at the top of RAM (\cc{0x20400000}) and \textbf{grows downwards}.
+
+\subsection*{\texttt{volatile}: mandatory for peripheral registers}
+\begin{ccode}
+volatile uint32_t *button = (volatile uint32_t *)0x40001000;
+while (*button == 0) { }      /* reads the address again on every iteration */
+\end{ccode}
+\begin{rulebox}[volatile]
+It tells the compiler that the value can change \textbf{outside the program}, or that the write has a physical effect: every access must really be performed. Without \cc{volatile} the optimiser sees that the loop does not modify \cc{*button}, reads it \textbf{only once} and may create an infinite loop.
+\end{rulebox}
+\begin{pitfallbox}[Pitfall]
+\cc{volatile} does \textbf{not} give atomicity and does not protect against concurrency. It only guarantees that the access happens.
+\end{pitfallbox}
+
+\needspace{20\baselineskip}
+\section{From C code to the ELF file}
+\srcnote{week 1 notes, ``Technical Foundations \& Toolchain''; week 1 self-assessment, 4--6}
+
+\subsection*{Why we need cross-compilation}
+The \textbf{host} is the PC where you write and compile; the \textbf{target} is the machine where the code runs (Cortex-M3); the \textbf{emulator} simulates the target on the host. The normal \cc{gcc} produces code for the host, useless here. The target cannot compile for itself: it has no operating system, no file system and not enough memory. So we need a \textbf{cross-compiler}, which runs on the host and generates code for the target.
+
+\cc{arm-none-eabi-gcc}: \textbf{arm} = target architecture; \textbf{none} = no operating system on the target (bare metal); \textbf{eabi} = ARM Embedded ABI, that is, the calling conventions and the object format. \cc{none} has practical consequences: no ready-made \cc{\_start}, no loader, nowhere to return to after \cc{main()}, no guaranteed console for \cc{printf}.
+
+\subsection*{The four steps}
+\begin{center}
+\begin{tikzpicture}[font=\small, >=Stealth, b/.style={draw, rounded corners=2pt, fill=blue!6, align=center, minimum height=1cm, inner sep=5pt}, f/.style={font=\footnotesize\ttfamily, align=center}]
+\node[f] (c) {main.c};
+\node[b, right=0.38 of c] (pp) {preprocessor\\\footnotesize\texttt{-E}};
+\node[b, right=0.75 of pp] (cc) {compiler\\\footnotesize\texttt{-S}};
+\node[b, right=0.75 of cc] (as) {assembler\\\footnotesize\texttt{-c}};
+\node[b, right=0.75 of as] (ld) {linker\\\footnotesize\texttt{-T file.ld}};
+\node[f, right=0.38 of ld] (e) {.axf (ELF)\\.map};
+\draw[->] (c)--(pp); \draw[->] (pp)--node[above,f]{.i}(cc); \draw[->] (cc)--node[above,f]{.s}(as);
+\draw[->] (as)--node[above,f]{.o}(ld); \draw[->] (ld)--(e);
+\end{tikzpicture}
+\end{center}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\textbf{step} & \textbf{option} & \textbf{what it does} \\
+\midrule
+preprocessor & \cc{-E} & expands \cc{\#include} and \cc{\#define}, removes comments. It is text substitution; the result is a \emph{translation unit} \\
+compiler & \cc{-S} & checks the syntax and translates C into \textbf{assembly} for the given CPU \\
+assembler & \cc{-c} & translates assembly into machine code: one \textbf{object file} per source file, with no final addresses and with unresolved references \\
+linker & \cc{-T file.ld} & merges sections of the same kind, \textbf{resolves symbols} and assigns the \textbf{final addresses} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Each option stops \textbf{after} that step, running the previous ones too. An object file is not executable. \cc{arm-none-eabi-nm} shows its symbols: in \cc{startup.o} \cc{main} is \textbf{U} (undefined: used but not defined), in \cc{main.o} it is \textbf{T} (defined in \cc{.text}). The linker connects the U to the T.
+
+\subsection*{Options to know}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+\cc{-mthumb -mcpu=cortex-m3} & Thumb-2 instruction set and exact CPU \\
+\cc{-ffreestanding} & no hosted standard library \\
+\cc{-nostartfiles} & do not use the standard start-up code: our own \cc{startup} handles the reset \\
+\cc{-Wall -Wextra} & warnings \\
+\cc{-O0 -g3} & no optimisation and maximum debug information: the code that runs matches the source \\
+\cc{-T script.ld} & linker script to use \\
+\cc{-Xlinker -Map=out.map} & produces the map file \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Debug information is only used by the tools on the host, to link an address to a line of C. The target only ever executes machine instructions.
+
+\subsection*{Linker script and map file}
+On a PC the linker already knows where to put things; on bare metal it does not. The \textbf{linker script} (\cc{.ld}) declares the memories (\cc{FLASH}, \cc{RAM}) and assigns every section to one of them: \cc{.isr\_vector}, \cc{.text} and \cc{.rodata} in Flash; \cc{.data}, \cc{.bss}, heap and stack in RAM. Its syntax is in week 2. The \textbf{map file} is the report: it says where the linker put every piece.
+
+\subsection*{Inside the ELF file}
+\textbf{ELF} (Executable and Linkable Format) is the format of the executable; \cc{.axf} is just the extension used for ARM. It contains:
+\begin{itemize}
+\item \textbf{sections}, for the linker and the debugger: \cc{.text} (code), \cc{.rodata} (constants), \cc{.data} (initialised globals, with their values), \cc{.bss} (zeroed globals: only the \emph{size});
+\item \textbf{program headers}: which blocks a loader must copy into memory, and where;
+\item the \textbf{symbol table}: name $\to$ address;
+\item the \textbf{entry point} and, with \cc{-g}, the debug information.
+\end{itemize}
+\begin{pitfallbox}[Two typical surprises]
+\begin{itemize}
+\item \textbf{Odd entry point}: \cc{readelf} says \cc{0x49}, the map says that \cc{Reset\_Handler} is at \cc{0x48}. It is the same place: bit 0 set to 1 means \textbf{Thumb state}, the only one the Cortex-M3 can execute.
+\item \textbf{\cc{size} and \cc{.bss}}: in week 1 \cc{.data} and \cc{.bss} are empty, but \cc{size} reports 4096 bytes of \cc{bss}. It is the \cc{.heap} of \cc{0x1000} bytes reserved in the linker script. Empty sections do not mean that initialising RAM is optional.
+\end{itemize}
+\end{pitfallbox}
+
+\begin{center}\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{to see} & \textbf{command} (with the \cc{arm-none-eabi-} prefix) \\
+\midrule
+headers and sections & \cc{readelf -h -S file.axf} \\
+symbols and addresses & \cc{nm file.o} \\
+bytes of text, data, bss & \cc{size file.axf} \\
+compiler target & \cc{gcc -dumpmachine} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{What happens before \texttt{main()}}
+\srcnote{week 1 notes, ``The Chain of Evidence'' and ``Reset Code and the Transition to C''}
+
+At reset nobody prepares the memory for you. This is the sequence:
+\begin{enumerate}
+\item The CPU reads the \textbf{vector table} at address \cc{0x00000000}. The first word is the initial value of the stack pointer (\textbf{MSP}), the second is the address of the \textbf{Reset\_Handler}.
+\item The \cc{Reset\_Handler} (startup code) \textbf{copies \cc{.data}} from Flash to RAM and \textbf{clears \cc{.bss}}. Every global now has the value that C promises.
+\item It calls \cc{main()}.
+\item If \cc{main()} returns, it enters an infinite loop \cc{for(;;)}: there is no operating system to return to, and without the loop the CPU would execute random bytes.
+\end{enumerate}
+Unhandled exceptions point to \cc{Default\_Handler}, an infinite loop: better to stop at a known point than to end up in arbitrary memory. Debugging lesson: \textbf{if the program dies before \cc{main()}}, look at the linker script and the startup code, not at the application.
+
+\subsection*{Semihosting: printing without a UART}
+\textbf{Semihosting} is a debug channel: the target executes a special breakpoint and the emulator (or the debugger) performs a service on the host, for example writing a string.
+\begin{itemize}
+\item \cc{r0} = operation number, here \cc{0x04} (\cc{SYS\_WRITE0});
+\item \cc{r1} = pointer to the zero-terminated string;
+\item instruction \cc{bkpt 0xAB}. QEMU intercepts it, writes to the console and resumes.
+\end{itemize}
+The week 1 demo does not use \cc{printf} because the C library runtime is not initialised yet; the direct call does not depend on anything.
+
+\subsection*{QEMU}
+\begin{shcode}
+qemu-system-arm -machine mps2-an385 -kernel build/scratch-os.axf -nographic
+                -semihosting-config enable=on,target=native
+\end{shcode}
+\cc{-kernel} loads the ELF file into the emulated memory and starts from reset; \cc{-nographic} brings the console into the terminal. After \cc{toolchain OK} QEMU \textbf{does not exit}: the target is running the final infinite loop, and you must stop it by hand.
+
+\section{Make}
+\srcnote{week 1 notes, ``What Make Actually Does'' and ``Defining Targets and Rules''; week 1 self-assessment, 7}
+
+Make automates the build and \textbf{recompiles only what is needed}. Its unit is the \textbf{rule}:
+\begin{shcode}
+target: prerequisite1 prerequisite2
+	command            # the line starts with a TAB, not with spaces
+\end{shcode}
+\begin{rulebox}[When a recipe runs]
+If the target \textbf{does not exist}, or if at least one prerequisite has a \textbf{newer} modification time than the target. Make starts from the goal and walks the dependency graph.
+\end{rulebox}
+
+\enlargethispage{\baselineskip}
+The week 1 Makefile, stripped down:
+\begin{shcode}
+CC      := arm-none-eabi-gcc
+CFLAGS  := -mthumb -mcpu=cortex-m3 -nostartfiles -Wall -Wextra -O0 -g3
+LDFLAGS := -T scripts/mps2_m3.ld -Xlinker -Map=build/output.map
+SOURCES := boot/startup.c src/main.c
+OBJECTS := $(SOURCES:%.c=build/%.o)   # boot/startup.c -> build/boot/startup.o
+
+.PHONY: all clean run
+all: $(BIN)
+build/%.o: %.c                           # pattern rule: one .o from every .c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+$(BIN): $(OBJECTS)
+	$(CC) $(CFLAGS) $(LDFLAGS) $^ -o $@
+clean:
+	rm -rf build
+\end{shcode}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{\hspace{14pt}}l L@{}}
+\toprule
+\cc{\$@} & the target & \cc{:=} & evaluated at once, only once (preferred) \\
+\cc{\$<} & the first prerequisite & \cc{=} & evaluated again at every use \\
+\cc{\$\^{}} & all the prerequisites, without duplicates & \cc{+=} & appends \\
+\cc{\%} & the common part (stem) in a pattern rule & \cc{.PHONY} & the target is an action, not a file: it always runs \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{pitfallbox}
+\begin{itemize}
+\item \cc{*** missing separator}: the recipe starts with spaces instead of a \textbf{TAB}. \cc{cat -et Makefile} shows TABs as \cc{\^{}I}.
+\item If you edit a file and Make does not recompile it, check the \textbf{timestamps}: Git or a synchronised folder may have changed them.
+\item Without \cc{.PHONY}, a file called \cc{clean} would stop \cc{make clean} from doing anything.
+\end{itemize}
+\end{pitfallbox}
+To see the value of a variable: \cc{\$(info OBJECTS = \$(OBJECTS))}. The \cc{build} directory keeps generated files apart from the sources, so \cc{clean} is safe.
+
+\subsection*{Where to look when something goes wrong}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}L L@{}}
+\toprule
+\textbf{symptom} & \textbf{where to look} \\
+\midrule
+the compiler rejects the command & installed toolchain, Makefile flags \\
+unresolved symbol (\emph{undefined reference}) & list of object files, declarations \\
+a section does not fit (\emph{overflow}) & linker script regions, map file \\
+QEMU starts but prints nothing & reset path, semihosting call, QEMU options \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{True or false}
+\begin{truefalse}
+1 & An RTOS is meant to run programs faster. & \textbf{False}: it is meant to make timing predictable. \\
+2 & In a microkernel a crashed driver stops the whole system. & \textbf{False}: that happens in a monolithic kernel. \\
+3 & \cc{-S} produces an object file. & \textbf{False}: it produces assembly; \cc{-c} produces the object file. \\
+4 & An object file already has its final addresses. & \textbf{False}: the linker assigns them. \\
+5 & \cc{.bss} takes space in Flash for its zeros. & \textbf{False}: only the size is stored. \\
+6 & The entry point \cc{0x49} is an alignment error. & \textbf{False}: bit 0 means Thumb state. \\
+7 & \cc{volatile} makes \cc{x++} atomic. & \textbf{False}. \\
+8 & With \cc{-g3} the target executes different instructions for debugging. & \textbf{False}: it is only metadata for the host. \\
+9 & QEMU exits when \cc{main()} returns. & \textbf{False}: it stays in the infinite loop. \\
+10 & \cc{make} recompiles a \cc{.o} if its \cc{.c} is newer. & \textbf{True}. \\
+\end{truefalse}
+
+\section{Open questions}
+\qa{1. Why does an embedded OS look different from a desktop OS?}{It has few resources (kilobytes of RAM), usually no MMU and therefore no virtual memory, a workload fixed at build time, direct contact with the hardware, and timing requirements: a late result can be a failure, so latency must be bounded, not only low on average.}
+\qa{2. Compare a monolithic kernel and a microkernel.}{In a monolithic kernel all services run together in privileged mode: fast, because components call each other directly, but one faulty driver can stop the system. A microkernel keeps only scheduling, basic memory management and IPC in privileged mode: faults are contained, but IPC and context switches cost time.}
+\qa{3. What is cross-compilation and why do we need it?}{Compiling on a host for a different target. The target has no OS, no file system and little memory, so it cannot run a compiler, and the native compiler of the host produces code for the wrong architecture.}
+\qa{4. What does the linker do that the compiler does not?}{It combines the object files, matches every use of a symbol with its definition, and gives every section a final address. The linker script gives it the memory map: which memories exist, their size, and which section goes where.}
+\qa{5. What must the startup code do before \texttt{main()}?}{Copy the initial values of \texttt{.data} from Flash to RAM and clear \texttt{.bss}, so that global variables have the values the C language promises. Then it calls \texttt{main()} and spins forever if \texttt{main()} returns.}
+\qa{6. What is semihosting?}{A debug channel: the target executes a special breakpoint (\texttt{bkpt 0xAB}) with the operation number in \texttt{r0} and an argument in \texttt{r1}, and the debugger or emulator performs the service on the host. It needs no UART driver.}
+\qa{7. How does \texttt{make} decide what to rebuild?}{A target is rebuilt if it does not exist or if a prerequisite has a newer modification time. Pattern rules such as \texttt{\%.o: \%.c} apply this to every file, so only the changed sources are recompiled, and then the image is linked again.}
+
+\begin{reviewsheet}
+\fsec{Definitions}
+RTOS & an OS where it matters \textbf{when} the answer arrives: priority scheduling, bounded latency \\
+architectures & monolithic: fast, a crashed driver stops everything. Microkernel: isolates faults, but many IPCs. Flat: a single image, no isolation \\
+Cortex-M3 & a single physical map: FLASH from \cc{0x00000000}, SRAM from \cc{0x20000000}. Executes Thumb only (address bit 0 set to 1) \\
+\cc{volatile} & every access must really happen. Does \textbf{not} give atomicity \\
+\fseg{From C to ELF}
+preprocessor & \cc{-E}: \cc{\#include} and \cc{\#define}. Produces a translation unit \\
+compiler & \cc{-S}: C $\to$ assembly \\
+assembler & \cc{-c}: assembly $\to$ object file, with unresolved symbols \\
+linker & \cc{-T file.ld}: merges sections, resolves symbols, assigns the final addresses \\
+\fseg{Make}
+when it runs & the target does not exist, or a prerequisite is \textbf{newer} \\
+variables & \cc{\$@} target, \cc{\$<} first prerequisite, \cc{\$\^{}} all of them, \cc{\%} stem \\
+pitfalls & TAB before the recipe (\emph{missing separator}); \cc{.PHONY} for \cc{clean} \\
+\fseg{Where to look when it fails}
+undefined reference & list of object files, declarations \\
+section overflow & linker script regions, map file \\
+starts but prints nothing & reset path, semihosting, QEMU options \\
+\end{reviewsheet}
+\end{compact}

@@ -1,0 +1,1145 @@
+\chapter{Designing embedded software with an RTOS}
+% Pagine ad altezza naturale in questo capitolo (come nelle week 8-12): l'impostazione precedente
+% viene salvata qui e ripristinata in fondo al capitolo.
+\makeatletter\let\wixSavedTextTop\@texttop\let\wixSavedTextBottom\@textbottom\makeatother
+\raggedbottom
+
+\section{Course information}
+\paragraph{Exercises, no new topics.} During the semester we solved many exercises that fit the first part of the exam, and none together on FreeRTOS programming. So this week is made of three applications, chosen by the professor to be \textbf{exactly the type of exercise of the second part of the exam}, development from scratch. They could also become exercises of the first part, where you get most of the code already written and you must fill in a small portion, or explain what it does.
+\begin{itemize}
+    \item Two of them were built live on 16 December (Units 1 and 2). For the second lecture, 17 December, the plan was the third one; the professor changed it, and solved with the class a full \textbf{mock exam of the first part}. It has its own section in this chapter.
+    \item The third application (Unit 3) was therefore \textbf{not explained in class}: here it comes from the slides, the lecture notes and the code of the solution.
+\end{itemize}
+
+\paragraph{How the second part works.} Said in class while solving the exercises:
+\begin{itemize}
+    \item you receive \textbf{requirements}, and you write the program. From the programming point of view it is not too difficult, ``the idea is not to make you crazy''. The hard part is to \textbf{understand the requirements} and translate them into a program: it is the most difficult part of working with software in general;
+    \item requirements are written in natural language, so no requirement is perfect. If something is not fully specified, \textbf{you are free to make an assumption, as long as you justify it};
+    \item you start from the \textbf{typical skeleton}: the \texttt{Makefile} is ready, the application compiles and runs, \texttt{main} only starts the scheduler, the task functions are empty, and some data structures and constants are given;
+    \item you \textbf{have the compiler}: build the program incrementally, and test it at every stage;
+    \item count about \textbf{45 minutes} for an exercise like these. In class the first one took more than an hour, with questions and explanations; if you concentrate on the program, 20--25 minutes are enough to write it, and the rest is for reading the requirements and searching for the functions\footnote{\texttt{Exam.md}, in the course repository, gives 60 minutes and 12 points out of 30 to this part (\emph{Part 1.2}), for those who do not have a project.};
+    \item you are not asked for perfect code. Checks and assertions are good practice, but at the exam \textbf{the logic is what matters}.
+\end{itemize}
+
+\section{Where we are}
+We have all the pieces: tasks, periodic releases, queues, mutexes, interrupts that wake tasks, memory. This week we put them together. The method is always the same: do not start from a list of FreeRTOS calls, but from \textbf{what the application must do}. When is each task due to run? Which task owns each piece of data? How does the information go from one task to another? Then you write the program, and you check its output \textbf{against the requirements}.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-where-we-are.png}
+    \caption{Three applications and a mock exam. There is no new mechanism of the kernel this week.}
+\end{figure}
+The code is in \texttt{freertos-labs/week-13/}, with \texttt{base/} (the skeletons) and \texttt{solution/}. One tick is \textbf{10 ms} (\texttt{configTICK\_RATE\_HZ} is 100), but the requirements are written in ticks, and so are the outputs.
+
+\section{Unit 1 - Sample and control}
+\subsection{The requirements}
+You are required to build a FreeRTOS application for a sampling and control system. It consists of two tasks: a \textbf{sampler} and a \textbf{controller}.
+\begin{enumerate}
+    \item The sampler produces a reading every \textbf{20 ticks}. The readings are numbered from zero, and the value (simulated) is \textbf{twice the number}.
+    \item The controller runs every \textbf{50 ticks}. Each time, it subtracts the latest reading from 10, and it must finish within \textbf{50 ticks} of the time it was due to run: the deadline is equal to the period.
+    \item Both tasks are first due at \textbf{tick 0}.
+    \item When the two are due at the \textbf{same tick}, the controller must use the reading produced \textbf{at that tick}: at tick 100 it uses the reading of tick 100, not the one of tick 80.
+    \item Show \textbf{11 readings} and \textbf{5 runs} of the controller. For each run report the reading, the output and the response time; at the end, how many deadlines were missed.
+\end{enumerate}
+The skeleton (\texttt{base/apps/sample.c}) gives the constants, the structure of a sample (number, tick, value), two empty task functions, and a \texttt{main} that prints a message and starts the scheduler:
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+enum { SAMPLE_PERIOD = 20, CONTROL_PERIOD = 50, CONTROL_DEADLINE = 50 };
+typedef struct { unsigned id; TickType_t tick; int value; } Sample;
+\end{lstlisting}
+
+\subsection{From the requirements to the architecture}
+\begin{center}
+\small
+\begin{tabular}{P{0.4} P{0.5}}
+    \hline
+    \textbf{The requirement says} & \textbf{So we choose} \\
+    \hline
+    ``every 20 ticks'', ``every 50 ticks'' & two periodic tasks with \texttt{xTaskDelayUntil}, not \texttt{vTaskDelay}: the next release is computed from the previous one, whatever the execution time \\
+    ``first due at tick 0'' & the first release is the constant 0, not the current tick \\
+    ``same tick: use the reading of that tick'' & the sampler has the \textbf{higher priority}: if both are ready, it runs first \\
+    ``the latest reading'' & a queue with \textbf{one slot}: the sampler \textbf{replaces} the old reading, the controller reads \textbf{without removing} it \\
+    ``11 readings, 5 runs'' & \texttt{for} loops instead of infinite loops \\
+    \hline
+\end{tabular}
+\end{center}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-u1-architecture.png}
+    \caption{The design. The queue is used as a box that always holds the latest reading (a \emph{mailbox}).}
+\end{figure}
+
+\paragraph{Is a queue the only solution?} No. ``You can use whatever you like'': a \textbf{shared variable} protected by a mutex is fine too. At the end the professor said that this solution with a queue is probably wasting some resources: a \texttt{Sample} in global memory, with a mutex or a semaphore, could be also a perfect solution.
+
+\subsection{Step 1: main creates the queue and the tasks}
+Start from the objects: when they are all there, the program can already run.
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+static QueueHandle_t samples;
+
+int main( void )
+{
+    samples = xQueueCreate( 1, sizeof( Sample ) );
+    configASSERT( samples != NULL );
+
+    BaseType_t ok = xTaskCreate( sample_task, "Sampler", 512, NULL, 2, NULL );
+    configASSERT( ok == pdPASS );
+    ok = xTaskCreate( control_task, "Control", 512, NULL, 1, NULL );
+    configASSERT( ok == pdPASS );
+
+    vTaskStartScheduler(); /* Never returns if the kernel starts. */
+    configASSERT( 0 );
+    return 0;
+}
+\end{lstlisting}
+The questions asked to the class while writing it, each one a possible exam question:
+\begin{itemize}
+    \item \textbf{What is the type of \texttt{samples}?} \texttt{QueueHandle\_t}. Creating an object in FreeRTOS returns a \textbf{handle}, and the name of the type is the name of the object, then \texttt{Handle\_t}.
+    \item \textbf{Why \texttt{static}?} The file is part of a large project that includes FreeRTOS. A \texttt{static} global variable is visible \textbf{only in this file}: if another file has a variable with the same name (and \texttt{samples} is a common one), there is no conflict.
+    \item \textbf{The arguments of \texttt{xQueueCreate}}: how many slots, and the size of each slot.
+    \item \textbf{The arguments of \texttt{xTaskCreate}}: the function, the name, the size of the stack \textbf{in words}, the argument for the function, the priority, and a pointer to receive the handle, which here we do not need. A higher number is a higher priority.
+    \item \textbf{Where does the memory of the stack come from?} From the \textbf{heap}, because this is the dynamic version. Without the heap we would use \texttt{xTaskCreateStatic} (week 12).
+    \item \textbf{Why 512?} ``Simply because I didn't know what number to put, and 512 looked nice.'' In a real project you analyse the variables and measure the stack, as in week 12\footnote{In class once ``512 bytes'': they are words, so 2,048 B.}. At the exam, unless the requirement asks for a minimum amount of memory, put a reasonable number, not too large, because the memory of the board is limited.
+    \item \textbf{What is \texttt{configASSERT}?} In other courses you write an \texttt{if} after every call, with an error message. In the embedded world we work with \textbf{assertions}: a condition that must be true; if it is not, the program stops and says where. Here: the queue exists, the two tasks were created. Not required at the exam, but it is good design.
+\end{itemize}
+\textbf{Now test.} The tasks do nothing, but the program compiles, starts and does not end in a fault: the kernel boots, and all the objects are created. It is the moment to find the first mistakes, before writing the logic.
+
+\subsection{Step 2: the skeleton of a periodic task}
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+static void sample_task( void * arg )
+{
+    ( void ) arg;
+    TickType_t release = 0; /* Both tasks are first due at tick 0. */
+    for( unsigned id = 0; id <= 10; ++id )
+    {
+        /* ... the work ... */
+        xTaskDelayUntil( &release, SAMPLE_PERIOD );
+    }
+    vTaskSuspend( NULL );
+}
+\end{lstlisting}
+Normally the loop is infinite; here the requirement asks for 11 iterations. A task function must never return, so at the end the task suspends itself.
+
+\paragraph{Why is \texttt{release} 0?} It is not an assumption: \textbf{it is written in the requirements}. There are two ways to initialize this variable, and they are different:
+\begin{itemize}
+    \item \textbf{the current tick}, \texttt{xTaskGetTickCount()}: a periodic task whose first period starts when the scheduler runs it for the first time;
+    \item \textbf{zero}: the first release is tick 0, no matter when the task really starts. If the system used some ticks before, the first period is \textbf{shorter}, and with a tight period you can even have a deadline miss in the first run.
+\end{itemize}
+
+\paragraph{How does \texttt{xTaskDelayUntil} work?} ``I don't want you just to remember the snippet'': in another exercise the pattern may have to change, so you must know what the function does. It knows three things: the previous release, the period, and the current time.
+\begin{enumerate}
+    \item It computes \texttt{release + period}, the next release.
+    \item If that instant is still in the future, the task sleeps for the difference. If the current time is already \textbf{past} it, we are late, and there is \textbf{no wait}.
+    \item It stores the new release in the variable. This is why it wants a \textbf{pointer}, \texttt{\&release}.
+\end{enumerate}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-u1-delayuntil.png}
+    \caption{The next release depends only on the previous one. A task that is late does not lose its grid: it runs immediately and tries to recover.}
+\end{figure}
+A question from the chat: \textbf{must we increment \texttt{release} ourselves?} No, the function does it. You are free to change the variable, if a problem needs a different behaviour; this is the pattern of a simple periodic task. Compare \texttt{vTaskDelay( 20 )}: it sleeps 20 ticks counted from the \emph{end} of the work, so the execution time is added to every period, and the task drifts.
+
+\subsection{Step 3: the work of the sampler}
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+const Sample item = { id, xTaskGetTickCount(), ( int ) id * 2 };
+xQueueOverwrite( samples, &item );
+console_print( "SAMPLE id=%u tick=%lu\n", item.id, ( unsigned long ) item.tick );
+\end{lstlisting}
+\begin{itemize}
+    \item The three fields: the number, the current tick, twice the number.
+    \item \textbf{Why the cast to \texttt{int}?} \texttt{id} is \texttt{unsigned}: normal for something that counts, because no bit is spent for the sign. The field \texttt{value} is an \texttt{int}, so we convert.
+    \item \textbf{What happens if you write in a queue that is full?} With \texttt{xQueueSend} the task \textbf{waits}. Here it would be a disaster: the sampler is the task with the highest priority, it would block, the controller would run first, and with an old reading. We need a function that \textbf{replaces} what is in the slot: \texttt{xQueueOverwrite}. It never blocks, and it works \textbf{only with queues of one slot}.
+\end{itemize}
+
+\paragraph{Are we allowed to lose readings?} A student asked: did anybody check that the old reading was used? No, and the requirements do not ask for it. They only say that the controller, when it runs, takes the \textbf{latest} one. This is not a producer-consumer problem in which every message counts.
+
+\paragraph{Prints steal time.} Printing is useful to see what the program does, but it takes CPU time from the periodic tasks. With 20 and 50 ticks there is no problem; with short periods, a program full of prints can miss deadlines only because of the prints. On a desktop computer everybody debugs with \texttt{printf}; here, do not fill the program with them.
+
+\subsection{Step 4: the controller}
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+static void control_task( void * arg )
+{
+    ( void ) arg;
+    TickType_t release = 0;
+    unsigned misses = 0;
+    for( unsigned run = 0; run < 5; ++run )
+    {
+        Sample item;
+        const BaseType_t available = xQueuePeek( samples, &item, 0 );
+        configASSERT( available == pdPASS );
+        const int output = 10 - item.value;
+        TickType_t response = xTaskGetTickCount() - release;
+        misses += response > CONTROL_DEADLINE;
+        console_print( "CONTROL release=%lu sample=%u sample_tick=%lu "
+                       "reading=%d output=%d response=%lu\n",
+                       ( unsigned long ) release, item.id,
+                       ( unsigned long ) item.tick, item.value, output,
+                       ( unsigned long ) response );
+        xTaskDelayUntil( &release, CONTROL_PERIOD );
+    }
+    console_print( "SAMPLE DONE misses=%u\n", misses );
+    vTaskSuspend( NULL );
+}
+\end{lstlisting}
+\begin{itemize}
+    \item \textbf{\texttt{xQueuePeek}} copies the element and \textbf{leaves it in the queue}. The last argument is the waiting time: with 0 it returns immediately, also when the queue is empty.
+    \item \textbf{Can it be empty?} It should never happen: both tasks are due at tick 0 and the sampler has the higher priority, so when the controller runs the first time there is already a reading. If it happens it is an \textbf{error of the design}, and this is exactly the job of an assertion.
+    \item \textbf{Response time} $=$ now $-$ release. In a periodic task the start is the \emph{release} of that period, not the instant in which the task got the CPU. The variable \texttt{release} already has it.
+    \item \textbf{\texttt{misses += response > CONTROL\_DEADLINE;}} In C a condition is 0 or 1: if the deadline is missed, 1 is added. An \texttt{if} is the same thing. Finishing exactly at the deadline is on time, so the operator is \texttt{>}.
+    \item \textbf{The casts to \texttt{unsigned long}} in the print: ticks are of type \texttt{TickType\_t}, which the print function does not know; they are unsigned longs, so the cast does not convert anything, it only tells the compiler which format it is.
+\end{itemize}
+
+\subsection{Why peek and not receive?}
+A question from the class, and a very good one: in this trace the controller never runs twice without a new reading, so \texttt{xQueueReceive} would give the same output. Why bother?
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-u1-overwrite-peek.png}
+    \caption{Overwrite and peek turn a queue into a shared variable that is always up to date.}
+\end{figure}
+Because the solution must be right \textbf{also if the constants change}. Tomorrow somebody writes 50 for the sampler and 20 for the controller: with \texttt{xQueueReceive} the first run takes the reading away, the second finds an empty queue, and the program stops at the assertion. With \texttt{xQueuePeek} the controller uses the old reading again, which is what ``the latest reading'' means\footnote{Tested by swapping the two constants. With \texttt{xQueuePeek} the five runs use the samples 0, 0, 0, 1, 1; with \texttt{xQueueReceive} the program ends with \texttt{ASSERT failed} at the second run.}. ``Basically, I'm using the queue as a shared variable.''
+
+\paragraph{Could the queue have more slots?} Another question. No, with this design: in class the reason was attributed to \emph{peek}, but the function that needs one slot is \texttt{xQueueOverwrite}\footnote{In class: ``because the peek function only works with a queue of one element''. In \texttt{queue.c}, \texttt{xQueueOverwrite} calls the generic send, which contains \texttt{configASSERT( !( ( xCopyPosition == queueOVERWRITE ) \&\& ( pxQueue->uxLength != 1 ) ) )}. \texttt{xQueuePeek} has no such check: with a longer queue it copies the element at the front, that is the \textbf{oldest}, which would be wrong here for another reason.}.
+
+\subsection{Read the trace}
+{\verbatimscriptsize
+\begin{verbatim}
+$ make APP=sample run
+SAMPLE id=0 tick=0
+CONTROL release=0 sample=0 sample_tick=0 reading=0 output=10 response=0
+SAMPLE id=1 tick=20
+SAMPLE id=2 tick=40
+CONTROL release=50 sample=2 sample_tick=40 reading=4 output=6 response=0
+SAMPLE id=3 tick=60
+SAMPLE id=4 tick=80
+SAMPLE id=5 tick=100
+CONTROL release=100 sample=5 sample_tick=100 reading=10 output=0 response=0
+SAMPLE id=6 tick=120
+SAMPLE id=7 tick=140
+CONTROL release=150 sample=7 sample_tick=140 reading=14 output=-4 response=0
+SAMPLE id=8 tick=160
+SAMPLE id=9 tick=180
+SAMPLE id=10 tick=200
+CONTROL release=200 sample=10 sample_tick=200 reading=20 output=-10 response=0
+SAMPLE DONE misses=0
+\end{verbatim}}
+Always check the output against the requirements. The important lines are the ones at tick 100 and 200, where both tasks are due: the sampler prints first, and the controller uses \textbf{that} reading. Between 0 and 50 the sampler runs twice: the reading 1 is overwritten, and nobody misses it.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-u1-timeline.png}
+    \caption{Every run of the controller, and the reading that it uses.}
+\end{figure}
+\begin{center}
+\small
+\begin{tabular}{P{0.17} P{0.17} P{0.2} P{0.12} P{0.13}}
+    \hline
+    \textbf{Controller due} & \textbf{Sample taken} & \textbf{Age of the sample} & \textbf{Output} & \textbf{Response} \\
+    \hline
+    0 & 0 (id 0) & 0 & 10 & 0 \\
+    50 & 40 (id 2) & 10 & 6 & 0 \\
+    100 & 100 (id 5) & 0 & 0 & 0 \\
+    150 & 140 (id 7) & 10 & $-4$ & 0 \\
+    200 & 200 (id 10) & 0 & $-10$ & 0 \\
+    \hline
+\end{tabular}
+\end{center}
+\paragraph{The age is not the response time.} At tick 50 the reading is \textbf{10 ticks old}, and the controller finishes at tick 50, so its response time is \textbf{0}. They are two different measures: you can answer very fast with an old value. And 0 does not mean that the controller uses no CPU time: it means that the tick counter did not change while it was running.
+
+\paragraph{What happens if you change one decision?} These variants were compiled and run while writing the notes; they are a good way to check that you know why each choice is there.
+\begin{center}
+\small
+\begin{tabular}{P{0.4} P{0.5}}
+    \hline
+    \textbf{Change} & \textbf{Result} \\
+    \hline
+    priorities swapped: controller 2, sampler 1 & \texttt{ASSERT failed}: at tick 0 the controller runs first, and the queue is empty \\
+    \texttt{xQueueSend} with \texttt{portMAX\_DELAY} instead of overwrite & the sampler blocks for ever at its second send, because peek never empties the slot; the controller reads sample 0 in all its runs \\
+    \texttt{xQueueSend} with timeout 0 & the sampler goes on, but every new reading is refused: sample 0 again in all the runs \\
+    \hline
+\end{tabular}
+\end{center}
+
+\needspace{9\baselineskip}
+\subsection{Exercises, from the self-assessment}
+\paragraph{1. Age and deadlines.} Same periods, first release 0, deadline 50. The controller reads exactly at its release, and finishes at ticks 4, 56, 106 and 201. For each run: sample, age, deadline, response time, on time or not. When can the fifth run start?
+
+\textbf{Solution.} Sample tick $=$ the largest multiple of 20 not after the release; number $=$ tick $/ 20$; response $=$ finish $-$ release.
+\begin{center}
+\small
+\begin{tabular}{P{0.12} P{0.2} P{0.09} P{0.14} P{0.14} P{0.14}}
+    \hline
+    \textbf{Release} & \textbf{Sample} & \textbf{Age} & \textbf{Deadline} & \textbf{Response} & \textbf{Result} \\
+    \hline
+    0 & tick 0, id 0 & 0 & 50 & 4 & on time \\
+    50 & tick 40, id 2 & 10 & 100 & 6 & on time \\
+    100 & tick 100, id 5 & 0 & 150 & 6 & on time \\
+    150 & tick 140, id 7 & 10 & 200 & 51 & \textbf{miss} \\
+    \hline
+\end{tabular}
+\end{center}
+The fifth run is due at 200, but the fourth ends at 201: \texttt{xTaskDelayUntil} does not wait, and the run starts at \textbf{201} at the earliest.
+
+\needspace{4\baselineskip}
+\paragraph{2. Which queue operation?} The sampler publishes the samples 0, 1, 2 at ticks 0, 20, 40, and the next one only after tick 100. The controller reads at 50 and at 100. What does it read with overwrite and peek? What goes wrong with \texttt{xQueueReceive}? And with \texttt{xQueueSend} without waiting?
+
+\textbf{Solution.} It reads sample 2 both times; its age goes from $50 - 40 = 10$ to $100 - 40 = 60$ ticks: a reading can be reused, but it is not fresh for that. With \texttt{xQueueReceive} the slot is empty at 100. With a send that does not wait, sample 0 stays in the slot and 1 and 2 are refused: at tick 50 the controller gets the \textbf{oldest} sample.
+
+\needspace{4\baselineskip}
+\paragraph{6. Write the code: the newest position, but not if it is too old.} An acquisition task publishes positions \texttt{\{ int32\_t mm; TickType\_t tick; \}} when it has them. A controller periodically calls \texttt{update\_motion()}, which must never wait. If there is no position yet, or the latest is \textbf{more than 15 ticks old}, call \texttt{stop\_motion()}; otherwise \texttt{steer\_to( p.mm )}.
+
+\textbf{Solution.} It is the same mailbox, with a check on the age:
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+typedef struct { int32_t mm; TickType_t tick; } Position;
+static QueueHandle_t positions;    /* xQueueCreate( 1, sizeof( Position ) ) */
+
+void publish_position( int32_t mm, TickType_t acquired )
+{
+    const Position p = { mm, acquired };
+    xQueueOverwrite( positions, &p );
+}
+
+void update_motion( void )
+{
+    Position p;
+    if( xQueuePeek( positions, &p, 0 ) != pdPASS ) /* nothing published yet */
+    { stop_motion(); return; }
+    const TickType_t age = xTaskGetTickCount() - p.tick;
+    if( age > 15 ) { stop_motion(); }
+    else           { steer_to( p.mm ); }
+}
+\end{lstlisting}
+Read the tick \textbf{after} the peek: if you read it before, a new position can arrive in between, and its tick would be later than your ``now''. Tests: empty queue (stop); positions of tick 5 and then 7 with no read in between, at tick 22 the age is 15 (steer, with the second position); at tick 23 it is 16 (stop).
+
+\section{Unit 1: summary}
+\begin{itemize}
+    \item \textbf{Requirements first:} every line of the text becomes a design decision; what is not written is an assumption, to be justified.
+    \item \textbf{Periodic task:} \texttt{release} $+$ loop $+$ \texttt{xTaskDelayUntil( \&release, period )}. Release at 0 if the requirement says so, otherwise at the first tick of the task.
+    \item \textbf{Same tick, who first?} Decide it with the priorities.
+    \item \textbf{Latest value:} queue of one slot, \texttt{xQueueOverwrite} to write, \texttt{xQueuePeek} to read. It behaves like a shared variable that is already protected.
+    \item \textbf{Response} $=$ finish $-$ release; \textbf{age} $=$ time of the read $-$ time of the sample. A miss is response $>$ deadline.
+    \item \textbf{Build incrementally:} objects, empty tasks, test; then one task at a time.
+\end{itemize}
+
+
+\section{Unit 2 - Alarm and acknowledge}
+\subsection{The requirements}
+You are required to build a FreeRTOS-based alarm system for a \textbf{water tank}. Three tasks: a \textbf{monitor}, a \textbf{console} and an \textbf{alarm controller}. The alarm starts off.
+\begin{enumerate}
+    \item A level sensor says how full the tank is, from 0\% to 100\%. It is simulated: it switches between \textbf{30\%} and \textbf{80\%}, starting at 30\%.
+    \item The monitor reads the sensor every \textbf{20 ticks}, and reports a \textbf{crossing} only when the current reading is \textbf{60\% or higher} and the previous one was \textbf{below 60\%}.
+    \item The console accepts the command \textbf{\texttt{ack}} followed by Enter. Other commands must not acknowledge the alarm.
+    \item The alarm controller turns the alarm on when the monitor reports a crossing, and \textbf{keeps it on} until the user acknowledges it, also if the level goes down.
+    \item After the acknowledgement, a level that is \textbf{still high} must not turn the alarm on again: the monitor must first see a low reading, and then a new high one.
+\end{enumerate}
+To test it: acknowledge the first alarm while the level is still high, and check that it goes off and stays off until the next crossing.
+
+\paragraph{A crossing, not a level.} If the monitor runs several times and the level stays above 60\%, that is \textbf{one} alarm, not one for every reading. So checking the current reading is not enough: you need the current \textbf{and the previous} one. The professor calls it the only real complexity of this program.
+
+\subsection{The architecture}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-u2-architecture.png}
+    \caption{Two tasks send events to the same queue. Only the alarm task changes the state of the alarm.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{One queue, two kinds of events}, \texttt{ALARM} and \texttt{ACK}. The alarm task handles them \textbf{in the order in which they arrive}. Four slots: a pure design decision, it should be enough for everything; if in some situation the queue fills up, increase the constant.
+    \item \textbf{One owner.} The state of the alarm is changed only by the alarm task: no shared variable, no mutex, no race.
+    \item \textbf{Priorities.} Alarm 3: it handles every event as soon as it arrives. Monitor 2. Console 1: it needs a human being, and nobody wants it to block the others.
+\end{itemize}
+
+\paragraph{Why not the mailbox of Unit 1?} There only the latest value mattered. Here \textbf{every event counts}: if an \texttt{ACK} overwrote an \texttt{ALARM} that nobody has read yet, the alarm would never have been turned on. So a normal queue (FIFO), with a normal send that waits if the queue is full.
+\begin{center}
+\small
+\begin{tabular}{P{0.27} P{0.3} P{0.32}}
+    \hline
+     & \textbf{Unit 1: a value} & \textbf{Unit 2: events} \\
+    \hline
+    What matters & the latest & all of them, in order \\
+    Queue & 1 slot & several slots \\
+    Write & \texttt{xQueueOverwrite} & \texttt{xQueueSend}, waits \\
+    Read & \texttt{xQueuePeek}, does not wait & \texttt{xQueueReceive}, waits \\
+    \hline
+\end{tabular}
+\end{center}
+
+\subsection{What is given: the sensor and the console}
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+enum { MONITOR_PERIOD = 20, ALARM_THRESHOLD_PERCENT = 60, EVENT_SLOTS = 4 };
+typedef enum { ALARM, ACK } Event;
+
+static inline unsigned tank_level_percent( TickType_t elapsed )
+{
+    const TickType_t phase = elapsed % 240;
+    return phase >= 100 && phase < 200 ? 80U : 30U;
+}
+\end{lstlisting}
+The simulated level depends on the time: in every cycle of \textbf{240 ticks} it is 80\% from tick 100 to tick 199, and 30\% in the rest. With a reading every 20 ticks: five readings low, five high (100 to 180), then seven low (200 to 320), and at 340 it is high again\footnote{In class the function was described as ``a toggle'' that switches between 30 and 80 at every call, and the cycle as 246 ticks. The code is the reference: the level depends on the elapsed time, not on the number of calls, and the cycle is 240.}.
+
+\paragraph{Reading from the keyboard.} \texttt{bsp/input.h} gives two functions: \texttt{input\_init()}, to call in \texttt{main} before the scheduler starts, and \texttt{wait\_for\_command( "ack" )}, which returns only when that line has been typed.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-u2-uart-path.png}
+    \caption{It is the mechanism of week 10: the interrupt handler only moves bytes, the task does the work.}
+\end{figure}
+Inside there is what we wrote in week 10: the receive interrupt of the UART puts each byte in a \textbf{stream buffer} of 64 B, and the task, which sleeps on the buffer, builds the line. At Enter it compares the line with the command: equal, the function returns; different, it starts again. A line of more than 15 characters is thrown away. Nobody polls the UART.
+
+\subsection{main: the queue and the three tasks}
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+static QueueHandle_t events;
+
+int main( void )
+{
+    events = xQueueCreate( EVENT_SLOTS, sizeof( Event ) );
+    configASSERT( events != NULL );
+    input_init();
+    BaseType_t ok = xTaskCreate( monitor_task, "Monitor", 512, NULL, 2, NULL );
+    configASSERT( ok == pdPASS );
+    ok = xTaskCreate( console_task, "Console", 512, NULL, 1, NULL );
+    configASSERT( ok == pdPASS );
+    ok = xTaskCreate( alarm_task, "Alarm", 512, NULL, 3, NULL );
+    configASSERT( ok == pdPASS );
+    vTaskStartScheduler();
+    configASSERT( 0 );
+    return 0;
+}
+\end{lstlisting}
+
+\subsection{The alarm task}
+Which is its period? Look at the specification: the monitor has one, 20 ticks; for the alarm \textbf{nothing is written}. So it has no period: it waits for events.
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+static void alarm_task( void * arg )
+{
+    ( void ) arg;
+    int latched = 0;
+    for( ;; )
+    {
+        Event event;
+        xQueueReceive( events, &event, portMAX_DELAY );
+        const int next = event == ALARM;
+        if( next != latched )
+        {
+            latched = next;
+            console_print( "ALARM %s tick=%lu\n", latched ? "ON" : "OFF",
+                           ( unsigned long ) xTaskGetTickCount() );
+        }
+    }
+}
+\end{lstlisting}
+\begin{itemize}
+    \item \textbf{How long does it wait?} \texttt{portMAX\_DELAY}: potentially for ever, until there is something in the queue. While it waits, it uses no CPU.
+    \item \textbf{What kind of task is it?} (Periodic, sporadic, aperiodic?) \textbf{Aperiodic}: it runs many times, but not because of time; it runs because of an \textbf{event}, and we cannot predict when the event will arrive.
+    \item \textbf{What if it did not sleep?} It has the highest priority: the other two would never run. It is \texttt{xQueueReceive} that lets them run.
+    \item \textbf{\texttt{latched}} remembers the state. \texttt{next} is 1 if the event is \texttt{ALARM}, 0 if it is \texttt{ACK}. Only if the state \textbf{changes} we save it and print: a repeated event does nothing, and an \texttt{ACK} with the alarm off does nothing (and it is not saved for the next alarm).
+    \item \textbf{\texttt{latched ?\ "ON" :\ "OFF"}} is an \texttt{if} written as an expression: condition, value if true, value if false.
+\end{itemize}
+
+\subsection{The console task}
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+static void console_task( void * arg )
+{
+    ( void ) arg;
+    console_print( "ALARM READY: type ack and Enter\n" );
+    for( ;; )
+    {
+        wait_for_command( "ack" ); /* Blocks, no busy-waiting. */
+        const Event event = ACK;
+        xQueueSend( events, &event, portMAX_DELAY );
+    }
+}
+\end{lstlisting}
+Another aperiodic task. \textbf{The rule to remember}: an infinite loop without a delay needs \textbf{at least one statement that blocks}, otherwise the task takes all the CPU. Here it is \texttt{wait\_for\_command}; the send blocks too, but only if the queue is full.
+
+\paragraph{Does the console listen only when there is an alarm?} In class: ``you wait on the UART only when there is an alarm''. In the code the console \textbf{always} waits. If you type \texttt{ack} with the alarm off, the event is sent, and the alarm task ignores it: the behaviour required by the text is the same, and the program is simpler.
+
+\subsection{The monitor task}
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+static void monitor_task( void * arg )
+{
+    ( void ) arg;
+    const TickType_t epoch = xTaskGetTickCount(); /* Tank time starts here. */
+    TickType_t release = epoch;
+    int was_high = 0;
+    for( ;; )
+    {
+        const unsigned level = tank_level_percent( xTaskGetTickCount() - epoch );
+        const int high = level >= ALARM_THRESHOLD_PERCENT;
+        if( high && !was_high )
+        {
+            const Event event = ALARM;
+            xQueueSend( events, &event, portMAX_DELAY );
+        }
+        was_high = high;
+        xTaskDelayUntil( &release, MONITOR_PERIOD );
+    }
+}
+\end{lstlisting}
+\begin{itemize}
+    \item \textbf{How do we initialize \texttt{release}?} On purpose, the specification is different from Unit 1: it says only that the task is periodic, \textbf{not} that it starts at tick 0. So the first release is the current tick, the moment in which the scheduler runs the task for the first time.
+    \item \textbf{\texttt{epoch}} keeps that first tick. The time passed to the sensor is the current tick minus \texttt{epoch}: it starts from 0 whenever the task starts, so the simulation is always the same. If the first run is at tick 100, the sensor receives 0, then 20, 40, and so on.
+    \item \textbf{\texttt{high}} is again a condition saved in a variable. The event is sent only if \texttt{high \&\& !was\_high}: high now, not high before.
+    \item \textbf{\texttt{was\_high = high}} at the end of every iteration: the current reading becomes the previous one. If the level stays high for many iterations, the alarm is sent only once.
+    \item The send waits without a timeout: if the queue is full, the monitor stays there until somebody takes an event out. It loses no event, but it would read the sensor late: fine for this exercise, to be thought about in a real product (week 12).
+\end{itemize}
+
+\subsection{Two memories, not one}
+\texttt{was\_high} belongs to the monitor and describes the \textbf{water}. \texttt{latched} belongs to the alarm task and describes the \textbf{alarm}. The acknowledgement changes only the second one, and requirement 5 follows without any other line of code.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-u2-level.png}
+    \caption{The acknowledgement arrives with the level still high. The next \texttt{ALARM} needs a low reading first, and arrives at tick 340.}
+\end{figure}
+\begin{itemize}
+    \item If the \texttt{ACK} also cleared \texttt{was\_high}, the next high reading would look like a new crossing, and the alarm would start again after a few ticks.
+    \item If a low reading cleared \texttt{latched}, the alarm would go off by itself, against requirement 4.
+\end{itemize}
+
+\subsection{Try it}
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+$ make APP=alarm ICOUNT= run
+ALARM READY: type ack and Enter
+ALARM ON tick=100
+                                   <- here you type ack and Enter
+ALARM OFF tick=137
+ALARM ON tick=340
+\end{lstlisting}
+\begin{itemize}
+    \item \texttt{ICOUNT=} (empty) switches off the mode in which QEMU counts instructions: for an interactive program the clock must follow the real time.
+    \item At tick 100 there is the first crossing. Then nothing is printed, but the other tasks are \textbf{still working}: the trace shows only the changes of state. The tick of \texttt{OFF} depends on when you type.
+    \item \textbf{You do not see what you type.} We are used to the echo of the characters on the screen, but somebody must implement it: here nobody does. The input arrives all the same.
+    \item If you wait too long, more than 100 ticks (one second), the level is already low when you type: it is not the test required by the text.
+\end{itemize}
+
+\paragraph{It works because of the priorities.} The alarm task has the highest one, but almost always it sleeps on an empty queue; the monitor sleeps between two readings; so the console gets its chance to run, and it sleeps on the UART.
+
+\subsection{The two examples side by side}
+The takeaway of the lecture. Both programs have periodic tasks, with two \textbf{different release strategies}: release at tick 0 in the first, release at the first scheduling in the second. The second has also tasks based on \textbf{events}. Both use a queue: in the first a ``strange'' one, with one slot and overwriting, in the second a regular, blocking one. Look at them from two sides: programs that you may have to \textbf{write} in the second part of the exam, and programs that you may \textbf{receive already written} in the first part, with questions to see if you understand what the code does.
+
+\needspace{9\baselineskip}
+\subsection{Exercises, from the self-assessment}
+\paragraph{3. Trace the two memories.} Threshold 60\%, everything starts low and off. Readings: 55 at tick 0, 60 at 20, 75 at 40, 59 at 60, 61 at 80, 55 at 100; \texttt{ack} typed at 25 and at 65. For each row: event, \texttt{was\_high}, \texttt{latched}, what is printed.
+
+\textbf{Solution.}
+\begin{center}
+\small
+\begin{tabular}{P{0.1} P{0.17} P{0.14} P{0.14} P{0.14} P{0.12}}
+    \hline
+    \textbf{Tick} & \textbf{Input} & \textbf{Event} & \texttt{was\_high} & \texttt{latched} & \textbf{Printed} \\
+    \hline
+    0 & 55\% & none & 0 & 0 & \\
+    20 & 60\% & \texttt{ALARM} & 1 & 1 & \texttt{ON} \\
+    25 & \texttt{ack} & \texttt{ACK} & 1 & 0 & \texttt{OFF} \\
+    40 & 75\% & none & 1 & 0 & \\
+    60 & 59\% & none & 0 & 0 & \\
+    65 & \texttt{ack} & \texttt{ACK} & 0 & 0 & \\
+    80 & 61\% & \texttt{ALARM} & 1 & 1 & \texttt{ON} \\
+    100 & 55\% & none & 0 & 1 & \\
+    \hline
+\end{tabular}
+\end{center}
+60\% counts as high (``60\% \emph{or} higher''). At 100 the level is low, but nobody has acknowledged: the alarm stays on.
+
+\needspace{4\baselineskip}
+\paragraph{4. The order of the events.} The alarm is off, and both events are in the queue before the alarm task runs. What is printed with \texttt{ALARM, ACK}? And with \texttt{ACK, ALARM}? Would a queue of one slot with overwrite do the same?
+
+\textbf{Solution.} \texttt{ON} then \texttt{OFF}. In the other order only \texttt{ON}: the first \texttt{ACK} finds the alarm off and is not kept for later. With overwrite only the last event survives, so in the first case the alarm would never turn on. The order is the one of \emph{arrival in the queue}, not necessarily of the physical events.
+
+\section{Unit 2: summary}
+\begin{itemize}
+    \item \textbf{Events need a FIFO}, with \texttt{xQueueSend} and \texttt{xQueueReceive} that wait. Different kinds of event can share one queue, with an \texttt{enum}.
+    \item \textbf{One owner for each state:} the others ask it to change, with an event.
+    \item \textbf{Aperiodic task:} infinite loop with at least one blocking call. Without it, a task of high priority stops all the others.
+    \item \textbf{A crossing} needs the previous reading: \texttt{high \&\& !was\_high}, then \texttt{was\_high = high}.
+    \item \textbf{A latch} is set by one event and cleared by another one, not by the level.
+    \item \textbf{First release:} 0 if it is written, otherwise the current tick at the start of the task.
+\end{itemize}
+
+\section{Unit 3 - Log without delaying control}
+The third application was not solved in class\footnote{At the end of the first lecture: ``tomorrow we will do another exercise based on movement and semaphores''; the second lecture was then used for the mock exam. This unit is built from the slides, the lecture notes and \texttt{solution/apps/logging.c}.}, but it is of the same type, and it is the one that uses a \textbf{mutex}.
+
+\subsection{The requirements}
+You are required to build a FreeRTOS-based application for a simulated \textbf{conveyor belt}. One task controls the stepper motor of the belt, a second task records its progress.
+\begin{enumerate}
+    \item The controller has a \textbf{period of 50 ticks}, is first due at tick 0, and commands \textbf{one step} each time. There is no motor: a step is an increment of a shared count that starts at 0.
+    \item Its \textbf{relative deadline is 20 ticks}, shorter than the period: the run due at tick 50 must finish by tick \textbf{70}, even if the next one is due at 100.
+    \item The logger is a \textbf{one-shot} task: it waits until tick \textbf{45}, reads the count once, and starts one write to a simulated storage. The write takes \textbf{30 ticks}, so it ends at tick \textbf{75}.
+    \item While the write is in progress, the controller must still give its next step in time. The log must contain the count \textbf{read at tick 45}, not the one at the end of the write.
+\end{enumerate}
+
+\subsection{The architecture}
+Two tasks and one shared variable: the controller changes it, the logger reads it. A \textbf{mutex} makes sure that only one of them uses it at a time. It is a \textbf{design choice}, not a requirement: the text asks for the right value and the deadline, not for a mechanism.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-u3-architecture.png}
+    \caption{Each task holds the mutex for the shortest possible time.}
+\end{figure}
+\begin{itemize}
+    \item The controller has the \textbf{higher priority}, and takes the mutex only to increment the count.
+    \item The logger takes it only to \textbf{copy} the count in a local variable, gives it back, and \textbf{then} writes the copy. During the write the controller can go on, and what is being recorded does not change.
+\end{itemize}
+
+\subsection{The code}
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+enum { CONTROL_PERIOD = 50, CONTROL_DEADLINE = 20,
+       LOG_TICK = 45, WRITE_TICKS = 30 };
+static SemaphoreHandle_t count_mutex;    /* xSemaphoreCreateMutex() in main */
+static unsigned step_count = 0;
+
+static void control_task( void * arg )   /* priority 2 */
+{
+    ( void ) arg;
+    TickType_t release = 0;
+    unsigned misses = 0;
+    for( unsigned run = 0; run < 3; ++run )
+    {
+        console_print( "CONTROL release=%lu\n", ( unsigned long ) release );
+        xSemaphoreTake( count_mutex, portMAX_DELAY );
+        const unsigned steps = ++step_count;
+        xSemaphoreGive( count_mutex );
+        const TickType_t finish = xTaskGetTickCount();
+        const TickType_t response = finish - release;
+        misses += response > CONTROL_DEADLINE;
+        console_print( "CONTROL finish=%lu steps=%u response=%lu %s\n",
+                       ( unsigned long ) finish, steps,
+                       ( unsigned long ) response,
+                       response > CONTROL_DEADLINE ? "MISS" : "OK" );
+        xTaskDelayUntil( &release, CONTROL_PERIOD );
+    }
+    console_print( "LOGGING DONE misses=%u\n", misses );
+    vTaskSuspend( NULL );
+}
+\end{lstlisting}
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+static void logger_task( void * arg )    /* priority 1 */
+{
+    ( void ) arg;
+    TickType_t scheduled = 0;
+    xTaskDelayUntil( &scheduled, LOG_TICK );    /* wake at tick 45, once */
+
+    xSemaphoreTake( count_mutex, portMAX_DELAY );
+    const unsigned saved_steps = step_count;
+    const TickType_t copy_tick = xTaskGetTickCount();
+    xSemaphoreGive( count_mutex );
+
+    console_print( "LOGGER copied steps=%u tick=%lu\n", saved_steps,
+                   ( unsigned long ) copy_tick );
+    vTaskDelay( WRITE_TICKS );                  /* the storage takes 30 ticks */
+    console_print( "LOGGER write done tick=%lu steps=%u\n",
+                   ( unsigned long ) xTaskGetTickCount(), saved_steps );
+    vTaskSuspend( NULL );
+}
+\end{lstlisting}
+\begin{itemize}
+    \item \textbf{A one-shot at tick 45}: \texttt{xTaskDelayUntil} with reference 0 and ``period'' 45, called only once, and no loop.
+    \item \textbf{Why a mutex and not a binary semaphore?} The mutex has \textbf{priority inheritance} (week 9): if the logger has it when the controller wants it, the logger runs with the priority of the controller until it gives it back. It is created already free: no initial give.
+    \item The increment and its copy in \texttt{steps} are in the critical section, and the print is outside: the print is slow.
+    \item The response time is measured \textbf{after} the mutex, so it includes the time spent waiting for it.
+    \item \texttt{vTaskDelay( WRITE\_TICKS )} simulates a storage device that is slow: the logger waits, it does not use the CPU for 30 ticks.
+\end{itemize}
+
+\subsection{Read the trace}
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+$ make APP=logging run
+CONTROL release=0
+CONTROL finish=0 steps=1 response=0 OK
+LOGGER copied steps=1 tick=45
+CONTROL release=50
+CONTROL finish=50 steps=2 response=0 OK
+LOGGER write done tick=75 steps=1
+CONTROL release=100
+CONTROL finish=100 steps=3 response=0 OK
+LOGGING DONE misses=0
+\end{lstlisting}
+At 45 the logger copies 1. At 50, \textbf{during the write}, the controller moves the count to 2, and finishes at once. At 75 the write ends, and the log contains \textbf{1}, the value of tick 45.
+
+\paragraph{What if the logger keeps the mutex during the write?} It is the classic mistake: the instructions are the same, but the give comes after the delay.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-u3-timeline.png}
+    \caption{A long critical section in a low-priority task becomes a delay of the high-priority one.}
+\end{figure}
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+CONTROL release=50
+CONTROL finish=75 steps=2 response=25 MISS
+LOGGER write done tick=75 steps=1
+\end{lstlisting}
+The controller blocks at 50 and gets the mutex at 75, five ticks after its deadline\footnote{Output of a variant with \texttt{xSemaphoreGive} moved after \texttt{vTaskDelay}; at the end it prints \texttt{misses=1}.}. A higher priority does not help, and neither does the priority inheritance: the logger is not waiting for the CPU, it is waiting for the storage. \textbf{Rule}: inside a critical section only the access to the shared data; never a delay, a slow write, a print.
+
+If the data were larger, with more fields, copy in the critical section \textbf{all the fields that must agree}, then work on the copy. Copying only a pointer is not enough: the data behind it can still change.
+
+\subsection{Exercise, from the self-assessment}
+\needspace{4\baselineskip}
+\paragraph{5. How long can the logger keep the mutex?} Same requirements. Which operations need the mutex? What is in the log? What is the deadline of the run due at 50? If that run needs 3 ticks after it gets the mutex, how long can it wait at most? Does it meet the deadline if the logger holds the mutex for the whole write?
+
+\textbf{Solution.} The increment and the copy; not the write. The log has \textbf{1}. The deadline is $50 + 20 = \mathbf{70}$. It can wait $20 - 3 = \mathbf{17}$ ticks. No: the mutex is free only at $45 + 30 = 75$, so the controller waits 25 ticks. With the short critical section it finishes at $50 + 3 = 53$.
+
+\section{Unit 3: summary}
+\begin{itemize}
+    \item \textbf{Keep the critical section short:} take, copy, give; then the slow work on the copy.
+    \item \textbf{The deadline can be shorter than the period:} here 20 and 50. Check the response against the deadline.
+    \item \textbf{One-shot at a given tick:} \texttt{xTaskDelayUntil} with reference 0, called once.
+    \item \textbf{Priorities do not save you} from a resource kept by a low-priority task that is waiting.
+\end{itemize}
+
+\section{The course in three questions}
+The last slide of the course. We started by building and booting embedded software; then we studied how the system handles interrupts, protects the memory, and lets tasks run and communicate. In the scratch-OS we \emph{built} those mechanisms; in FreeRTOS we \emph{use} them. The three applications show the decisions that remain to us:
+\begin{itemize}
+    \item \textbf{Unit 1}: \emph{when} the tasks run, and \emph{which} reading the controller uses;
+    \item \textbf{Unit 2}: \emph{who} is responsible for the alarm, and how the others talk to it;
+    \item \textbf{Unit 3}: \emph{what} stays inside the critical section, and what it costs in time.
+\end{itemize}
+Weeks 11 and 12 add two more questions for every new design: how long can the I/O take, and what happens when the memory or a queue is full?
+
+\paragraph{Optional pointers, from the notes of the week.} \emph{Portability}: compare the same calls in CMSIS-RTOS2 or in Zephyr, checking units of time, order of the priorities, and what is allowed in an interrupt; similar names do not guarantee the same behaviour. \emph{Safety}: IEC 61508 (electronic systems in general) and ISO 26262 (road vehicles). A good trace in QEMU is not a certification. None of this is needed for the exercises.
+
+
+\section{Mock exam: the first part (17 December)}
+In the last lecture the professor opened on Moodle a complete mock exam of the \textbf{first part}, and solved most of it with the class.
+
+\medskip\noindent\fbox{\parbox{0.97\textwidth}{\textbf{How to read this section.} The text of the exam is only on Moodle: here it is \textbf{rebuilt from what was said in class}. What was read aloud or solved is reported as it is; what is missing is marked as \textbf{missing}, and where an example is useful the numbers are \textbf{invented, and it is written}. When you can open the quiz, compare it with these pages.}}
+
+\subsection{How the exam is made}
+\begin{itemize}
+    \item \textbf{Five or six questions}, about \textbf{10 minutes each}, plus 10 minutes in total to read the cards. Another five or six mock exams are going to be published, and together they touch all the topics of the course.
+    \item Every question has a \textbf{story}. The work is in two steps: \textbf{filter the story} and map the problem to one of the exercises seen in class; then solve a very easy exercise. ``I don't like exams where you stop the brain'': no fixed patterns, but no tricks either.
+    \item At the beginning of each question there may be a \textbf{card} with the reference material: the functions of FreeRTOS, the notation of the semaphores, how to read the output of \texttt{nm}. \textbf{Always read it}: it has everything you need for that question, sometimes more than you need. There is no other documentation to consult.
+    \item The answers are \textbf{compared automatically} with the right one. So the format counts: no spaces, one letter for each millisecond if this is what the text asks, capital letters if it asks for capital letters. ``Engineers need to be precise.''
+    \item A wrong answer \textbf{does not remove points}. The professor is thinking about a text box in which you write your steps, to check by hand the answers that are wrong only for a calculation error.
+    \item You can use \textbf{paper} and a \textbf{calculator}. If something is not clear, raise your hand and ask.
+    \item It is the first year of this format: if the exam turns out to be too long or too difficult for everybody, the points will be rearranged. The goal is that who passes knows at least 80\% of the course, and that 85\% of the students pass (usually it is about 60\%).
+    \item Moodle says if an answer is right or wrong. The step-by-step solutions arrive after \textbf{a bit more than a week}, on purpose: first try alone.
+\end{itemize}
+
+\subsection{Exercise 1: round robin}
+\paragraph{Part a, the schedule.} A weather station has one CPU and four tasks; each runs once. Round robin with a \textbf{quantum of 3 ms}, and no overhead for the context switch. Write the schedule, \textbf{one letter for each millisecond}, no spaces.
+\begin{center}
+\small
+\begin{tabular}{P{0.2} P{0.1} P{0.1} P{0.1} P{0.1}}
+    \hline
+    \textbf{Task} & \textbf{A} & \textbf{B} & \textbf{C} & \textbf{D} \\
+    \hline
+    Arrival (ms) & 0 & 3 & 3 & 6 \\
+    CPU time (ms) & 7 & 4 & 2 & 3 \\
+    \hline
+\end{tabular}
+\end{center}
+\textbf{Solution}, writing the queue at every switch:
+\begin{itemize}
+    \item \textbf{0}: only A. It runs for a whole quantum: \texttt{AAA} (4 left).
+    \item \textbf{3}: B and C arrive, and the quantum of A ends. The convention: \textbf{who arrives at that instant goes in the queue before the one whose quantum has just ended}. Queue: B, C, A. Run B: \texttt{BBB} (1 left).
+    \item \textbf{6}: D arrives, B goes behind it. Queue: C, A, D, B. Run C: only \texttt{CC}, it needs 2. \textbf{When a task finishes before the end of its quantum, the next one starts immediately}: there is no idle time.
+    \item \textbf{8}: queue A, D, B. Run A: \texttt{AAA} (1 left).
+    \item \textbf{11}: queue D, B, A. Run D: \texttt{DDD}, finished.
+    \item \textbf{14}: queue B, A. \texttt{B}, finished. \textbf{15}: \texttt{A}, finished at 16.
+\end{itemize}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-exam-rr.png}
+    \caption{The schedule. Each block is one turn on the CPU.}
+\end{figure}
+\begin{center}
+\fbox{\texttt{AAABBBCCAAADDDBA}}
+\end{center}
+Checks: 16 letters, as many as $7 + 4 + 2 + 3$; 7 A, 4 B, 2 C, 3 D. The professor asked only for the schedule; the other usual quantities, with \texttt{schedsim}\footnote{The arrivals and the CPU times were not read aloud as a table: they were obtained from the solution. The result is confirmed by \texttt{schedsim}, the tool of the course.}:
+\begin{center}
+\small
+\begin{tabular}{P{0.2} P{0.1} P{0.1} P{0.1} P{0.1} P{0.14}}
+    \hline
+     & \textbf{A} & \textbf{B} & \textbf{C} & \textbf{D} & \textbf{Average} \\
+    \hline
+    Turnaround & 16 & 12 & 5 & 8 & 10.25 \\
+    Waiting & 9 & 8 & 3 & 5 & 6.25 \\
+    \hline
+\end{tabular}
+\end{center}
+
+\paragraph{Part b, the overhead.} A new system: \textbf{four tasks, always ready}, round robin, and now a context switch takes \textbf{50 $\mu$s}. The quantum must be a multiple of 50 $\mu$s. Which is the smallest quantum that keeps the overhead \textbf{at most 5\%}?
+
+The overhead is the time lost over the total time. For every quantum $Q$, one switch $S$ is lost:
+\[
+    \frac{S}{Q + S} \leq 0.05 \;\Rightarrow\; \frac{50}{Q + 50} \leq 0.05 \;\Rightarrow\; 1{,}000 \leq Q + 50 \;\Rightarrow\; Q \geq \mathbf{950}\ \mu\text{s}
+\]
+950 is already a multiple of 50. The number of tasks does not count here.
+
+\paragraph{Part c, the longest wait.} When a task stops, it must run again \textbf{within 5,000 $\mu$s}. Which is the \textbf{largest} quantum? Write the sequence of the events, and count from the moment in which X stops to the moment in which it \textbf{starts} again:
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-exam-overhead.png}
+    \caption{Between the end of X and its next start there are three quanta and four switches.}
+\end{figure}
+\[
+    3\,Q + 4\,S \leq 5{,}000 \;\Rightarrow\; 3\,Q \leq 4{,}800 \;\Rightarrow\; Q \leq \mathbf{1{,}600}\ \mu\text{s}
+\]
+The two mistakes heard in class: counting \textbf{three} switches (the last one, from W to X, counts too: X starts after it), and counting \textbf{four} quanta (the fourth is X itself: it would be the time until X \emph{ends} its next turn). In general, with $n$ tasks: $(n-1)\,Q + n\,S$.
+
+\paragraph{The point of the exercise.} The two requirements pull in opposite directions: a long quantum wastes less, a short one answers sooner. Here every multiple of 50 between 950 and 1,600 $\mu$s satisfies both.
+
+\subsection{Exercise 2: semaphores and queues}
+\paragraph{Part a, how many semaphores.} Six tasks control a greenhouse, in rounds; each one is an infinite loop that waits at the beginning, then works. In each round: \textbf{A} runs first; then \textbf{one} of B (opens the window) or C (opens the door), never both; when it has finished, \textbf{D} decides how much water is needed; then \textbf{E and F}, in parallel; then a new round starts with A. How many semaphores are needed?
+
+The method is the one of week 8, Unit 1. First take away the story, and write who waits for whom:
+\begin{center}
+\small
+\begin{tabular}{P{0.1} P{0.33} P{0.3} P{0.13}}
+    \hline
+    \textbf{Task} & \textbf{Waits for} & \textbf{Type} & \textbf{Sem.} \\
+    \hline
+    A & E and F of the previous round & join, both & 1 \\
+    B, C & A & \textbf{exclusive} fork: they share one & 1 \\
+    D & B or C, the one that has run & join, one of the two & 1 \\
+    E & D & \textbf{concurrent} fork: its own & 1 \\
+    F & D & concurrent fork: its own & 1 \\
+    \hline
+    & & \textbf{Total} & \textbf{5} \\
+    \hline
+\end{tabular}
+\end{center}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-exam-greenhouse.png}
+    \caption{One semaphore for the exclusive fork, one per branch for the concurrent fork.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{Exclusive fork} (B or C): \textbf{one} semaphore, signalled once. The first that takes it runs; the other one stays blocked, and tries again in the next round.
+    \item \textbf{Concurrent fork} (E and F): \textbf{one semaphore per branch}. With only one, signalled twice, E could take both tokens.
+\end{itemize}
+
+\paragraph{Part b, the semaphore of A.} How many tokens at the start, and how many waits? A must wait for \textbf{two} independent tasks, E and F, that signal the same semaphore: so \textbf{two waits}. At the first round nobody has signalled yet, and A must start anyway: so the initial value is \textbf{2}. All the others start at \textbf{0}.
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+s_a = 2;  s_bc = 0;  s_d = 0;  s_e = 0;  s_f = 0;
+
+A: while(1) { wait(s_a); wait(s_a);  <A>  signal(s_bc); }
+B: while(1) { wait(s_bc);            <B>  signal(s_d);  }
+C: while(1) { wait(s_bc);            <C>  signal(s_d);  }
+D: while(1) { wait(s_d);             <D>  signal(s_e); signal(s_f); }
+E: while(1) { wait(s_e);             <E>  signal(s_a);  }
+F: while(1) { wait(s_f);             <F>  signal(s_a);  }
+\end{lstlisting}
+At the end of a round E and F have both signalled: the value is 2 again, and the chain restarts.
+
+\paragraph{Part c, what appears on the screen.} The greenhouse has a camera. Two FreeRTOS tasks use a queue that holds \textbf{at most two items}. The task \emph{camera} has priority 2, the task \emph{radio} priority 1; both are ready at the start, no other task runs, and printing never makes a task wait. Write all the characters in order, in capital letters, without spaces.
+
+The code was shown but not read aloud. From the solution, it does this (\textbf{the number of photos is missing}: here 4):
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+void camera( void * arg )                      /* priority 2 */
+{
+    for( int i = 1; i <= 4; i++ )
+    {
+        print( 'A' + i - 1 );                  /* photo taken: A, B, C, D */
+        xQueueSend( photos, &i, portMAX_DELAY );
+    }
+    vTaskSuspend( NULL );
+}
+void radio( void * arg )                       /* priority 1 */
+{
+    int n;
+    for( ;; )
+    {
+        xQueueReceive( photos, &n, portMAX_DELAY );
+        print( 'A' + n - 1 );                  /* photo sent */
+    }
+}
+\end{lstlisting}
+Method: a table with who runs, what is in the queue, and what is on the screen. The scheduler always runs the ready task with the highest priority.
+\begin{center}
+\footnotesize
+\begin{tabular}{P{0.04} P{0.09} P{0.46} P{0.1} P{0.18}}
+    \hline
+     & \textbf{Runs} & \textbf{What happens} & \textbf{Queue} & \textbf{Screen} \\
+    \hline
+    1 & camera & prints A, sends 1 & 1 & \texttt{A} \\
+    2 & camera & prints B, sends 2: the queue is full & 1 2 & \texttt{AB} \\
+    3 & camera & prints C, tries to send 3: \textbf{blocks} & 1 2 & \texttt{ABC} \\
+    4 & radio & receives 1: a slot is free, the camera wakes and takes the CPU \textbf{before the radio prints} & 2 & \texttt{ABC} \\
+    5 & camera & its 3 enters the queue; prints D, tries to send 4: blocks & 2 3 & \texttt{ABCD} \\
+    6 & radio & goes on from where it was: prints A ($n = 1$); receives 2, the camera wakes & 3 & \texttt{ABCDA} \\
+    7 & camera & its 4 enters; the loop is over, the task suspends & 3 4 & \texttt{ABCDA} \\
+    8 & radio & prints B; then receives and prints 3 and 4; blocks on the empty queue & & \texttt{ABCDABCD} \\
+    \hline
+\end{tabular}
+\end{center}
+\textbf{The important point} is step 4, ``and this is the mistake that you will make at the exam'': as soon as the radio takes an element, the queue is not full any more, so a task of higher priority becomes ready, and the switch is \textbf{immediate}. The radio has the 1 in its variable \texttt{n}, but it prints it only later. In class the solution was written up to \texttt{ABCDA}, which does not depend on the missing number\footnote{The reconstruction was compiled and run in QEMU, with the radio printing in lower case to tell the two tasks apart: with 4 photos \texttt{ABCDabcd}, with 5 \texttt{ABCDaEbcde}. In capital letters: \texttt{ABCDABCD} and \texttt{ABCDAEBCDE}.}.
+
+\subsection{Exercise 3: the memory map and the startup}
+``There is always one difficult exercise'', and this is it: it needs memory, hexadecimal numbers and addresses together. A program has five global variables of 32 bits: \texttt{rate}, \texttt{gain}, \texttt{limit}, \texttt{count}, \texttt{errors}. You have the output of \texttt{nm}, a dump of the flash, and the card says that the flash starts at 0 and the RAM at \texttt{0x20000000}.
+
+\medskip\noindent\fbox{\parbox{0.97\textwidth}{Of the dump, only the bytes of the first variable (\texttt{64 00 00 00}) were read aloud. The bytes after them are \textbf{missing}: here they are \textbf{invented}, to have an example that can be solved. The addresses of the last four symbols are deduced from the sizes.}}
+
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+20000000 D rate         00000c48 A _sidata   initial values of .data, in flash
+20000004 D gain         20000000 D _sdata    start of .data in RAM
+20000008 D limit        2000000c D _edata    end of .data
+2000000c B count        2000000c B _sbss     start of .bss
+20000010 B errors       20000014 B _ebss     end of .bss
+
+0x0c40:  c0 46 c0 46 70 47 00 bf   64 00 00 00 2c 01 00 00
+0x0c50:  e8 03 00 00 10 00 00 00   4a 01 00 00 ff ff ff ff
+\end{lstlisting}
+\texttt{D} is \texttt{.data}, \texttt{B} is \texttt{.bss} (the meaning of the letters is in the card).
+
+\paragraph{How to read the dump.} Every element is one byte, and the CPU is \textbf{little endian}: the least significant byte comes first. So four bytes are read \textbf{from the last to the first}: \texttt{70 47 00 bf} is \texttt{0xBF004770}, and \texttt{64 00 00 00} is \texttt{0x00000064} $= 100$.
+
+\paragraph{Part a, the value of \texttt{gain} when \texttt{main} starts.} \texttt{gain} is in \texttt{.data}: its initial value is in flash, and the startup copies it to RAM.
+\begin{enumerate}
+    \item Distance from the beginning of \texttt{.data} in RAM: $\texttt{0x20000004} - \texttt{0x20000000} = 4$ B.
+    \item The same distance in flash, from \texttt{\_sidata}: $\texttt{0xC48} + 4 = \texttt{0xC4C}$.
+    \item Read four bytes there, reversed: \texttt{2c 01 00 00} is \texttt{0x0000012C}, that is $1 \times 256 + 44 = \mathbf{300}$ (with the invented bytes).
+\end{enumerate}
+
+\paragraph{Part b, the wrong startup.} A student wants a shorter startup code: deletes the two loops that prepare \texttt{.data} and \texttt{.bss}, and writes only one. What is the value of \texttt{errors} when \texttt{main} starts?
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+src = &_sidata;
+dst = &_sdata;
+while( dst < &_ebss )        /* the end of .bss, not of .data */
+{
+    *dst++ = *src++;
+}
+\end{lstlisting}
+Follow the pointers. The copy starts at the beginning of \texttt{.data} and goes on until the \textbf{end of \texttt{.bss}}. The two sections are contiguous in RAM, so it writes $5 \times 4 = \mathbf{20}$ \textbf{B} instead of 12: \texttt{rate}, \texttt{gain}, \texttt{limit}, and then also \texttt{count} and \texttt{errors}. But \texttt{.bss} takes no space in flash: the last 8 bytes are \textbf{whatever comes after the initial values}, code or other data.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-exam-memory.png}
+    \caption{The same offset in the two memories. The variables that should be 0 receive bytes that have nothing to do with them.}
+\end{figure}
+\texttt{errors} is at offset 16 in RAM, so it receives the bytes at $\texttt{0xC48} + 16 = \texttt{0xC58}$: \texttt{4a 01 00 00}, that is \texttt{0x0000014A} $= \mathbf{330}$, and not 0. \texttt{count} gets the word at \texttt{0xC54}, 16. The first three variables are right, and this is what makes the bug hard to see.
+
+\subsection{Exercise 4: the tick and the interrupts}
+This one and the next were only read and commented in class, at the end of the lecture: the professor asked to try them alone.
+
+\paragraph{Part a, the delay.} The controller of a lift runs FreeRTOS with a clock of 20 MHz and a \textbf{tick of 4 ms}. When the lift arrives, a task switches the bell on, calls \texttt{vTaskDelay( n )}, and switches it off. The bell must ring for \textbf{at least 30 ms every time}: which is the smallest $n$?
+
+In class: 30 is not a multiple of 4, ``so you need to round it'', because the tick is the smallest unit that you can measure. $30 / 4 = 7.5$, rounded up to 8. \textbf{But careful with ``at least'' and ``every time''.} The rule of week 10 (Unit 1) says that \texttt{vTaskDelay( n )} sleeps between $n - 1$ and $n$ ticks, because the call can arrive just before a tick:
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-exam-tick.png}
+    \caption{With $n = 8$ the bell can ring for only 28 ms.}
+\end{figure}
+\[
+    (n - 1) \times 4 \geq 30 \;\Rightarrow\; n = \lceil 30 / 4 \rceil + 1 = \mathbf{9}
+\]
+With 9, between 32 and 36 ms\footnote{The professor did not give the final number: he only said to divide and round. The answer 9 follows from the rule taught in week 10; check it when the solution is published. The clock of 20 MHz is not needed. Note also that \texttt{pdMS\_TO\_TICKS( 30 )} would give 7, because the macro truncates.}.
+
+\paragraph{Part b, two interrupts.} The \textbf{door} interrupt stops the motor when something blocks the door: it is \textbf{not deferred}, a small handler does everything without calling the kernel, at \textbf{level 2}. The \textbf{button} interrupt is \textbf{deferred}: its handler, at \textbf{level 6}, wakes a task that does the work. The limit of the kernel (\texttt{configMAX\_SYSCALL\_INTERRUPT\_PRIORITY}) is \textbf{5}. Given the instants at which the interrupts arrive and the times in which the kernel masks them, rebuild the execution, and compute the response times. (\textbf{The times are missing.})
+
+``A very long story to tell you'' that one interrupt is never masked and the other one is. What you need, from week 10:
+\begin{itemize}
+    \item a \textbf{lower number is more urgent}. When the kernel is in a critical section, the levels from the limit down (5, 6, 7) wait; the levels 0 to 4 are \textbf{never} delayed by the kernel, and must not call it;
+    \item a masked interrupt is not lost: it stays \textbf{pending}, and its handler starts when the critical section ends;
+    \item a more urgent interrupt can stop the handler of a less urgent one, and every handler stops the tasks;
+    \item \textbf{response time} $=$ end of the work $-$ arrival. For a deferred interrupt the work ends when the \textbf{task} ends, not the handler.
+\end{itemize}
+An example \textbf{with invented numbers}. The kernel enters a critical section at 0 and needs 30 $\mu$s of CPU for it. The button is pressed at 5, the door is blocked at 10. Handlers: door 10 $\mu$s, button 5 $\mu$s; the task of the button has the highest priority and runs for 20 $\mu$s; the switches cost nothing.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-13/w13-exam-interrupts.png}
+    \caption{The door interrupt stops even the critical section. The button waits for its end.}
+\end{figure}
+\begin{center}
+\small
+\begin{tabular}{P{0.14} P{0.72}}
+    \hline
+    \textbf{From -- to} & \textbf{Who runs} \\
+    \hline
+    0 -- 10 & critical section; at 5 the button arrives: level 6, masked, pending \\
+    10 -- 20 & door handler: level 2, not masked, starts at once \\
+    20 -- 40 & the remaining 20 $\mu$s of the critical section \\
+    40 -- 45 & button handler, finally unmasked; it wakes the task \\
+    45 -- 65 & task of the button \\
+    \hline
+\end{tabular}
+\end{center}
+Door: $20 - 10 = 10$ $\mu$s. Button: $65 - 5 = 60$ $\mu$s, of which 35 before its handler even starts (25 because of the critical section, 10 because of the door).
+
+\subsection{Exercise 5: a UART and masked interrupts}
+Another exercise on interrupts, skipped by mistake and then only mentioned: a task works with a \textbf{UART}, there are interrupts that can be masked or not, and you must reproduce what happens in the two cases. \textbf{The text and the numbers are missing}, so there is nothing to solve here. The material for it is the same: the rules listed above, and Unit 2 of week 10 (the receive handler, the stream buffer, the legal priorities). In this mock exam there are two exercises on interrupts; the others give more space to other topics.
+
+\subsection{How to prepare}
+The advice at the end of the lecture: take a break during the holidays, and do not be too stressed. Study, redo the exercises made in class, then spend some time on the mock exams to practise \emph{how to reason}, with the clock running. Do not take them as a template of the exercises, and try to solve them \textbf{before} reading the solutions: ``if I give you the solution, it's a stupid exercise''.
+
+\section{Week 13: where to find the code}
+{\sloppy \path{freertos-labs/week-13/} holds \path{base/} and \path{solution/}; the kernel is the usual one, in \path{freertos-labs/FreeRTOS/Source/}. In the solution (paths relative to \path{freertos-labs/week-13/solution/}):\par}
+\begin{itemize}\sloppy
+    \item \texttt{apps/sample.c}, \texttt{apps/alarm.c} and \texttt{apps/logging.c}: the three applications, selected with \texttt{APP} in the \texttt{Makefile};
+    \item \texttt{bsp/input.c} and \texttt{bsp/input.h}: \texttt{input\_init} and \texttt{wait\_for\_command}, with the receive interrupt of the UART and the stream buffer;
+    \item \texttt{FreeRTOSConfig.h}: one tick is 10 ms; mutexes enabled;
+    \item \texttt{bsp/hooks.c}: the message of \texttt{configASSERT} and the failure hooks of week 12;
+    \item \texttt{README.md}: the commands and the expected results; \path{../check.py} runs the three programs and checks their output, including the \texttt{ack} typed through the UART.
+\end{itemize}
+Every file in the solution folder is commented. If these notes and the code ever disagree, \textbf{the code is the reference}. The resources of the week: the lecture notes, a self-assessment of six exercises (all solved in this chapter), the starting code and the full solution. There is no lab on this topic. The rules of the exam are in \path{course-material/Exam.md}, with the conventions for the scheduling exercises.
+
+\paragraph{Before the exam.}
+\begin{itemize}
+    \item Take the three skeletons of \path{base/} and write the programs alone, with a timer: 45 minutes each. Then compare with \path{solution/}.
+    \item For each program change one decision (a priority, the type of queue, the position of a give), and predict the output before running it.
+    \item Solve the mock exams on Moodle: 60 minutes, only paper, calculator and cards.
+    \item Read again the conventions for round robin in \path{Exam.md}: who goes first in the queue when an arrival and the end of a quantum coincide.
+\end{itemize}
+
+
+\section{A prova di coglione}
+Questa settimana non c'è niente di nuovo da imparare: si usano i pezzi delle week 7-12 per scrivere tre programmi veri partendo dai requisiti, e si guarda com'è fatto l'esame.
+\begin{itemize}
+    \item \textbf{Unità 1: campionare e controllare.} Due task periodici, conta solo l'ultimo valore. \texttt{sample.c}.
+    \item \textbf{Unità 2: allarme e \texttt{ack}.} Eventi in una coda, un solo task che decide lo stato, input da tastiera. \texttt{alarm.c}.
+    \item \textbf{Unità 3: scrivere un log senza rallentare il controllo.} Un mutex tenuto il meno possibile. \texttt{logging.c}. (Non spiegata in aula: viene da slide, note e codice.)
+    \item \textbf{La prima simulazione d'esame}, ricostruita dalla lezione del 17 dicembre.
+\end{itemize}
+
+\subsection{Il metodo per la seconda parte dell'esame}
+\subsubsection*{1. Che cosa ti danno e che cosa devi fare}
+Requisiti in inglese, uno scheletro che compila già (\texttt{Makefile}, costanti, funzioni dei task vuote), il compilatore. Tempo: circa 45 minuti a esercizio.
+\begin{enumerate}
+    \item \textbf{Leggi tutto} e sottolinea: periodi, deadline, primo rilascio, chi viene prima se due task sono pronti insieme, quante iterazioni, che cosa stampare.
+    \item \textbf{Task}: quanti sono? Ognuno è periodico, aperiodico (aspetta un evento) o one-shot?
+    \item \textbf{Dati}: che cosa passa da un task all'altro? Conta \textbf{l'ultimo valore} o contano \textbf{tutti}?
+    \item \textbf{Priorità}: più alta a chi deve girare prima.
+    \item Scrivi \texttt{main}: crea code e mutex, crea i task, avvia lo scheduler. \textbf{Compila e prova} anche se i task sono vuoti.
+    \item Riempi un task alla volta, e prova ogni volta.
+    \item Confronta l'output con i requisiti, riga per riga.
+\end{enumerate}
+\regl se una cosa non è scritta, puoi \textbf{fare un'ipotesi e giustificarla} (un commento nel codice basta).\nl
+\attn le stampe rubano CPU ai task periodici: poche, e mai dentro una sezione critica.
+
+\subsubsection*{2. Quale oggetto uso?}
+\begin{center}
+\footnotesize
+\begin{tabular}{P{0.3} P{0.32} P{0.29}}
+    \hline
+    \textbf{Se} & \textbf{usa} & \textbf{con} \\
+    \hline
+    conta solo l'\textbf{ultimo valore} & coda da \textbf{1 slot} & \texttt{xQueueOverwrite} e \texttt{xQueuePeek} \\
+    contano \textbf{tutti gli eventi}, in ordine & coda con più slot & \texttt{xQueueSend} e \texttt{xQueueReceive} \\
+    due task modificano una \textbf{variabile} & mutex & take, tocca il dato, give \\
+    un \textbf{interrupt} deve svegliare un task & notifica, semaforo, stream buffer & le versioni \texttt{FromISR} \\
+    \hline
+\end{tabular}
+\end{center}
+
+\subsubsection*{3. I tre scheletri di task}
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+/* periodico */
+TickType_t release = 0;            /* oppure xTaskGetTickCount() */
+for( ;; ) { /* lavoro */ xTaskDelayUntil( &release, PERIOD ); }
+
+/* aperiodico: almeno una chiamata che blocca */
+for( ;; ) { xQueueReceive( q, &ev, portMAX_DELAY ); /* lavoro */ }
+
+/* one-shot al tick 45 */
+TickType_t t = 0;
+xTaskDelayUntil( &t, 45 ); /* lavoro */ vTaskSuspend( NULL );
+\end{lstlisting}
+\begin{itemize}
+    \item \textbf{\texttt{release = 0}} se il testo dice ``primo rilascio al tick 0''; \textbf{\texttt{xTaskGetTickCount()}} se dice solo che è periodico.
+    \item \texttt{xTaskDelayUntil} calcola \texttt{release + periodo}, dorme fino a lì, e \textbf{aggiorna da sola} \texttt{release} (per questo vuole \texttt{\&release}). Se sei già in ritardo non dorme.
+    \item \texttt{vTaskDelay} conta dalla fine del lavoro: il periodo si allunga ogni volta.
+    \item \attn un \texttt{for( ;; )} senza niente che blocca, in un task a priorità alta, ferma tutti gli altri.
+\end{itemize}
+
+\subsection{Unità 1}
+\subsubsection*{4. Sampler e controller}
+Il sampler produce ogni 20 tick (il valore è il doppio del numero), il controller calcola 10 meno il valore ogni 50. Se cadono sullo stesso tick, il controller deve usare il campione \textbf{di quel tick}: quindi il sampler ha priorità \textbf{più alta}.
+\begin{itemize}
+    \item \textbf{\texttt{xQueueOverwrite}}: scrive anche se lo slot è pieno, non blocca mai. Solo con code da \textbf{1} elemento. Con \texttt{xQueueSend} il sampler si bloccherebbe.
+    \item \textbf{\texttt{xQueuePeek}}: legge \textbf{senza togliere}. Se il controller gira due volte senza campioni nuovi, rilegge lo stesso; con \texttt{xQueueReceive} troverebbe la coda vuota.
+    \item \textbf{Perché \texttt{static}} sulle variabili globali? Si vedono solo in quel file: niente conflitti di nome con il resto del progetto.
+\end{itemize}
+Come trovare a mano quale campione usa: per il controller al tick $r$, l'ultimo multiplo di 20 non oltre $r$; il numero è quel tick diviso 20.\nl
+\esem al tick 50: ultimo multiplo 40, campione 2, valore 4, output $10 - 4 = 6$, età $50 - 40 = 10$.
+\begin{center}
+\fbox{\parbox{0.86\textwidth}{\centering
+response time $=$ fine $-$ rilascio\\[3pt] età $=$ istante di lettura $-$ istante del campione\\[3pt]
+deadline miss se response time $>$ deadline (uguale va bene)}}
+\end{center}
+\attn risposta 0 tick non vuol dire 0 tempo: il contatore non è avanzato mentre il task girava.
+
+\subsection{Unità 2}
+\subsubsection*{5. Allarme del serbatoio}
+Tre task e una coda di eventi (\texttt{ALARM}, \texttt{ACK}):
+\begin{itemize}
+    \item \textbf{Monitor} (priorità 2, ogni 20 tick): manda \texttt{ALARM} solo quando il livello \textbf{attraversa} il 60\% salendo: \texttt{high \&\& !was\_high}. Poi \texttt{was\_high = high}.
+    \item \textbf{Console} (priorità 1): dorme finché non scrivi \texttt{ack} e Invio, poi manda \texttt{ACK}.
+    \item \textbf{Alarm} (priorità 3): dorme sulla coda; è l'\textbf{unico} che cambia \texttt{latched}, e stampa solo se cambia.
+\end{itemize}
+\textbf{Due memorie diverse}: \texttt{was\_high} riguarda l'acqua, \texttt{latched} riguarda l'allarme. L'\texttt{ack} cambia solo la seconda: per questo, se il livello è ancora alto, l'allarme non riparte. Il livello che scende non spegne l'allarme.\nl
+\esem livello alto dal tick 100 al 199 di ogni ciclo di 240: \texttt{ON} a 100, \texttt{OFF} quando scrivi \texttt{ack}, \texttt{ON} di nuovo a $240 + 100 = 340$.\nl
+\attn qui \textbf{niente} overwrite: un \texttt{ACK} cancellerebbe un \texttt{ALARM} non ancora letto. E quando scrivi non vedi le lettere: nessuno ha programmato l'eco.\nl
+\regl task periodico $=$ parte per il tempo; aperiodico $=$ parte per un evento, e non sai quando.
+
+\subsection{Unità 3}
+\subsubsection*{6. Nastro e logger}
+Il controller fa un passo ogni 50 tick con deadline \textbf{20} (quindi entro 70 per il rilascio a 50). Il logger al tick 45 legge il contatore e scrive per 30 tick, fino a 75.
+\begin{itemize}
+    \item \textbf{Giusto}: take, \textbf{copia}, give, e poi la scrittura lenta della copia. Il controller finisce al tick 50. Il log contiene 1, il valore al tick 45.
+    \item \textbf{Sbagliato}: tenere il mutex durante la scrittura. Il controller lo ottiene a 75, con risposta $75 - 50 = 25 > 20$: \textbf{miss}. La priorità alta non serve a niente, perché il logger non aspetta la CPU, aspetta il disco.
+\end{itemize}
+\begin{center}
+\fbox{\parbox{0.86\textwidth}{\centering
+attesa massima del mutex $=$ deadline $-$ lavoro da fare dopo\\[3pt]
+con 3 tick di lavoro: $20 - 3 = 17$ tick}}
+\end{center}
+
+\subsection{La simulazione d'esame}
+\subsubsection*{7. Regole pratiche della prima parte}
+Cinque o sei domande in un'ora, su Moodle: 10 minuti l'una, più il tempo per leggere le schede con il materiale. Correzione automatica: il \textbf{formato} conta (niente spazi, maiuscole se le chiede). Chi sbaglia non perde punti, quindi \textbf{rispondi sempre}. Carta e calcolatrice ammesse. Ogni domanda ha una storia: toglila, e cerca l'esercizio che c'è sotto.
+
+\subsubsection*{8. Round robin}
+\begin{enumerate}
+    \item Scrivi la coda a ogni cambio. Se nello stesso istante arriva un task e finisce un quanto: \textbf{prima chi arriva, poi chi ha finito il quanto}.
+    \item Se un task finisce prima del quanto, parte subito il prossimo.
+    \item Controlla: numero di lettere $=$ somma dei tempi di CPU.
+\end{enumerate}
+\esem A(0, 7), B(3, 4), C(3, 2), D(6, 3), quanto 3: \texttt{AAABBBCCAAADDDBA}.
+\begin{center}
+\fbox{\parbox{0.86\textwidth}{\centering
+overhead $= S / (Q + S)$ \qquad attesa fra due turni $= (n - 1)\,Q + n\,S$}}
+\end{center}
+Con $S = 50\ \mu$s: overhead $\leq 5\%$ dà $Q \geq 950$; quattro task e attesa $\leq 5{,}000$ dà $3Q + 200 \leq 5{,}000$, quindi $Q \leq 1{,}600$.
+
+\subsubsection*{9. Semafori}
+\begin{itemize}
+    \item Uno solo fra B e C (\textbf{fork esclusiva}): \textbf{un} semaforo in due. E e F tutti e due (\textbf{fork concorrente}): \textbf{uno a testa}.
+    \item Chi aspetta due task fa \textbf{due wait}. Il primo del giro parte con tanti gettoni quante sono le sue wait; tutti gli altri semafori partono da 0.
+\end{itemize}
+\esem A, poi B o C, poi D, poi E ed F, poi di nuovo A: 5 semafori; quello di A vale 2 all'inizio, con due wait.
+
+\subsubsection*{10. Che cosa stampa? (coda e priorità)}
+Tabella con: chi gira, che cosa c'è nella coda, che cosa c'è sullo schermo. L'errore tipico: quando il task a priorità bassa \textbf{toglie} un elemento da una coda piena, quello a priorità alta che aspettava si sveglia e parte \textbf{subito}, prima che l'altro stampi. Con la coda da 2 e la camera a priorità più alta: \texttt{ABCD}, e solo dopo la prima lettera della radio.
+
+\subsubsection*{11. Variabili fra flash e RAM}
+\begin{enumerate}
+    \item distanza della variabile dall'inizio di \texttt{.data} in RAM;
+    \item la stessa distanza da \texttt{\_sidata} in flash;
+    \item leggi 4 byte \textbf{al contrario} (little endian).
+\end{enumerate}
+\esem \texttt{gain} a \texttt{0x20000004}, \texttt{\_sidata} $=$ \texttt{0xC48}: si legge a \texttt{0xC4C}. \texttt{2c 01 00 00} $=$ \texttt{0x12C} $= 300$.\nl
+\attn se la copia va avanti fino a \texttt{\_ebss}, le variabili di \texttt{.bss} non valgono 0: prendono i byte che in flash stanno \textbf{dopo} \texttt{.data}.
+
+\subsubsection*{12. Tick e interrupt}
+\begin{itemize}
+    \item Almeno $T$ ms: $n = \lceil T / \textit{tick} \rceil + 1$. Con 30 ms e tick da 4: $8 + 1 = 9$. (In aula si è detto solo di arrotondare; con 8 il sonno può durare 28 ms.)
+    \item Livello \textbf{più basso} come numero $=$ più urgente. Limite 5: i livelli 5, 6, 7 aspettano la fine della sezione critica (restano pending, non si perdono); i livelli da 0 a 4 partono sempre, e non possono chiamare il kernel.
+    \item Response time di un interrupt \textbf{deferred}: fino alla fine del \textbf{task} che sveglia, non dell'handler.
+\end{itemize}
+
+\subsubsection*{Promemoria API della settimana}
+\begin{center}
+\footnotesize
+\begin{tabular}{P{0.5} P{0.42}}
+    \hline
+    \textbf{chiamata} & \textbf{a che cosa serve} \\
+    \hline
+    \texttt{q = xQueueCreate( n, sizeof( T ) )} & coda di $n$ slot; tipo \texttt{QueueHandle\_t}, \texttt{NULL} se fallisce \\
+    \texttt{xTaskCreate( f, nome, parole, arg, prio, \&h )} & task dall'heap; \texttt{pdPASS} se va bene \\
+    \texttt{xQueueOverwrite( q, \&x )} & scrive l'ultimo valore; solo code da 1 slot \\
+    \texttt{xQueuePeek( q, \&x, 0 )} & legge senza togliere; \texttt{pdPASS} se c'era \\
+    \texttt{xQueueSend( q, \&x, portMAX\_DELAY )} & accoda, aspetta se è piena \\
+    \texttt{xQueueReceive( q, \&x, portMAX\_DELAY )} & toglie il primo, aspetta se è vuota \\
+    \texttt{xTaskDelayUntil( \&release, periodo )} & dorme fino al prossimo rilascio, e lo salva \\
+    \texttt{xTaskGetTickCount()} & il tick di adesso (\texttt{TickType\_t}) \\
+    \texttt{m = xSemaphoreCreateMutex()} & mutex, creato libero \\
+    \texttt{xSemaphoreTake( m, portMAX\_DELAY )}, \texttt{xSemaphoreGive( m )} & entra ed esce dalla sezione critica \\
+    \texttt{configASSERT( condizione )} & ferma il programma se la condizione è falsa \\
+    \texttt{input\_init()}, \texttt{wait\_for\_command( "ack" )} & tastiera (sono del corso, non di FreeRTOS) \\
+    \texttt{make APP=sample run}, \texttt{make APP=logging run} & Unità 1 e 3 \\
+    \texttt{make APP=alarm ICOUNT= run} & Unità 2: tempo reale, per scrivere \texttt{ack} \\
+    \hline
+\end{tabular}
+\end{center}
+
+% ripristina l'impostazione di pagina salvata all'inizio del capitolo
+\makeatletter\let\@texttop\wixSavedTextTop\let\@textbottom\wixSavedTextBottom\makeatother

@@ -1,0 +1,566 @@
+\begin{compact}{2}
+\chapter{Boot, memory and CPU configuration}
+
+From reset to \cc{main()}: where code and data live, what the \cc{Reset\_Handler} must do, how faults are configured, and how unprivileged code asks for a service with \cc{svc}.
+
+\section{Where code and data live}
+\srcnote{week 2 notes, ``Where Code and Data Live''; prof's lecture-notes week 2, Unit 1; week 2 self-assessment, 1--2}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L L@{}}
+\toprule
+& \textbf{SRAM} & \textbf{NOR Flash} & \textbf{NAND / disk} \\
+\midrule
+on the CPU bus & yes, every byte has an address & yes & \textbf{no}: access goes through a controller \\
+read & load, about 1 cycle & load, slower & in blocks (512 B--4 KB) \\
+write & store, byte by byte & first \emph{erase} a sector (all 1s), then \emph{program} (from 1 to 0) & in blocks \\
+without power & \textbf{loses everything} & keeps its contents & keeps its contents \\
+execute from it & yes & yes: \textbf{execute in place} (XIP) & no: copy to RAM first \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{rulebox}[Execute in place]
+The CPU can only execute from memories on its bus. On a PC the program is on an SSD and a \emph{loader} copies it into RAM. A microcontroller has no loader: the program is already in Flash, at the address it runs from.
+\end{rulebox}
+
+\subsection*{The Cortex-M memory map}
+The regions are fixed by the architecture; each chip decides what to put in them.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\textbf{range} & \textbf{region} & \textbf{on mps2-an385} \\
+\midrule
+\cc{0x00000000}--\cc{0x1FFFFFFF} & Code & 4 MB ``FLASH'': vector table, \cc{.text}, \cc{.rodata} \\
+\cc{0x20000000}--\cc{0x3FFFFFFF} & SRAM & 4 MB ``RAM'': \cc{.data}, \cc{.bss}, heap, stack \\
+\cc{0x40000000}--\cc{0x5FFFFFFF} & Peripherals & UART, timer, GPIO \\
+\cc{0xE0000000}--\cc{0xE00FFFFF} & Private Peripheral Bus & CPU control: SysTick, NVIC, SCB, from \cc{0xE000E000} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{The linker script}
+\srcnote{week 2 notes, ``The Linker Script''; prof's lecture-notes week 2, ``The linker script: your map of the chip''; week 2 self-assessment, 4--6}
+
+Two blocks: \cc{MEMORY} says which memories exist, \cc{SECTIONS} says what to put in them and in which order.
+\begin{shcode}
+ENTRY(Reset_Handler)
+MEMORY {
+  FLASH (rx)  : ORIGIN = 0x00000000, LENGTH = 4M
+  RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 4M
+}
+_estack = ORIGIN(RAM) + LENGTH(RAM);        # 0x20400000: top of RAM
+SECTIONS {
+  .isr_vector : { . = ALIGN(4); KEEP(*(.isr_vector)) } > FLASH
+  .text       : { *(.text*) *(.rodata*) }              > FLASH
+  _sidata = LOADADDR(.data);                # where the initial values are
+  .data : { _sdata = .; *(.data*); _edata = .; }       > RAM AT > FLASH
+  .bss  : { _sbss = .; *(.bss*) *(COMMON); _ebss = .; } > RAM
+  .heap : { _heap_bottom = .; . = . + 0x1000; _heap_top = .; } > RAM
+}
+__StackLimit = _estack - 0x1000;
+ASSERT(__StackLimit >= _heap_top, "heap and stack overlap")
+\end{shcode}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+\cc{.} (location counter) & the current address. It advances by itself; assigning to it reserves space or aligns \\
+\cc{*(.text*)} & all the \emph{input sections} \cc{.text...} of all the object files, here, in one \emph{output section} \\
+\cc{> RAM AT > FLASH} & used in RAM (VMA), but stored in Flash (LMA) \\
+\cc{\_sdata = .} & creates a \textbf{symbol}: a name for an address, with no memory of its own \\
+\cc{KEEP(...)} & never discard this section \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{rulebox}[VMA and LMA]
+\textbf{VMA} (run address): where the section is \textbf{while the program runs}. \textbf{LMA} (load address): where its bytes are \textbf{stored} in the image.
+\begin{itemize}
+\item \cc{.text}, \cc{.rodata}: VMA = LMA, in Flash. No copy.
+\item \cc{.data}: VMA in RAM (it is written), LMA in Flash (only there do the values survive a reset). \textbf{Your boot code does the copy}: the linker only records the two addresses.
+\item \cc{.bss}, heap, stack: VMA only. They take no bytes in the image; \cc{.bss} must be cleared.
+\end{itemize}
+\end{rulebox}
+
+\begin{center}
+\begin{tikzpicture}[x=1cm, y=0.62cm, font=\footnotesize]
+\draw (0,0) rectangle (3.2,8);
+\fill[yellow!25] (0,7.1) rectangle (3.2,8); \fill[blue!10] (0,4.6) rectangle (3.2,7.1); \fill[green!20] (0,3.3) rectangle (3.2,4.6);
+\foreach \y in {7.1,4.6,3.3} \draw (0,\y)--(3.2,\y); \draw (0,0) rectangle (3.2,8);
+\node at (1.6,7.55) {\cc{.isr\_vector}}; \node at (1.6,5.85) {\cc{.text}, \cc{.rodata}}; \node at (1.6,3.95) {\cc{.data} (LMA)}; \node[black!50] at (1.6,1.6) {free};
+\node[above] at (1.6,8) {\textbf{FLASH}}; \node[left] at (0,7.9) {\cc{0x00000000}}; \node[left] at (0,4.6) {\cc{\_sidata}};
+\begin{scope}[xshift=5.6cm]
+\fill[green!20] (0,0) rectangle (3.2,1.2); \fill[orange!20] (0,1.2) rectangle (3.2,2.3); \fill[cyan!15] (0,2.3) rectangle (3.2,3.5); \fill[red!15] (0,6.6) rectangle (3.2,8);
+\foreach \y in {1.2,2.3,3.5,6.6} \draw (0,\y)--(3.2,\y); \draw (0,0) rectangle (3.2,8);
+\node at (1.6,0.6) {\cc{.data} (VMA)}; \node at (1.6,1.75) {\cc{.bss}}; \node at (1.6,2.9) {heap}; \node at (1.6,7.3) {stack};
+\draw[->] (1.6,3.6)--(1.6,4.5); \draw[->] (1.6,6.5)--(1.6,5.6);
+\draw[dashed, red!70!black] (0,5.2)--(3.2,5.2);
+\node[above] at (1.6,8) {\textbf{RAM}}; \node[right] at (3.2,0.05) {\cc{0x20000000} = \cc{\_sdata}}; \node[right] at (3.2,1.2) {\cc{\_edata}, \cc{\_sbss}}; \node[right] at (3.2,2.3) {\cc{\_ebss}, \cc{\_heap\_bottom}}; \node[right] at (3.2,3.5) {\cc{\_heap\_top}}; \node[right] at (3.2,5.2) {\cc{\_\_StackLimit}}; \node[right] at (3.2,7.9) {\cc{\_estack} = \cc{0x20400000}};
+\end{scope}
+\draw[-{Stealth}, line width=1.2pt, green!45!black] (3.2,3.95) -- node[above, sloped] {copy at boot} (5.6,0.6);
+\end{tikzpicture}
+\end{center}
+
+\subsection*{Linker symbols are addresses}
+In C you declare \cc{extern uint32\_t \_sdata;} and \textbf{always} use \cc{\&\_sdata}. Writing \cc{\_sdata} would read the memory contents at that address, which is something else.
+
+\subsection*{Garbage collection and \texttt{KEEP}}
+With \cc{-Wl,-{}-gc-sections} the linker discards the sections that nobody references. The vector table is read \textbf{only by the hardware}, by no C code: without \cc{KEEP} it would disappear. Other code would end up at \cc{0x0}, read as initial SP and PC: immediate crash (lockup). Without \cc{-{}-gc-sections}, removing \cc{KEEP} changes nothing.
+
+\subsection*{When it does not fit}
+\begin{itemize}
+\item \cc{region 'FLASH' overflowed by N bytes}: an \textbf{automatic} linker check. The sum of \cc{.isr\_vector}, \cc{.text} (with \cc{.rodata}) and the initial values of \cc{.data} exceeds \cc{LENGTH}. Example: 128 bytes to place, \cc{LENGTH = 100}, overflow of 28.
+\item Heap against stack: the linker does not check it, because they are inside the same region. The \cc{ASSERT} is \textbf{written by hand}. It only holds at link time: at run time nothing stops the stack from growing too far down.
+\end{itemize}
+
+\begin{pitfallbox}[Orphan sections]
+A variable with \cc{\_\_attribute\_\_((section(".mysection")))} that the linker script does not mention is an \textbf{orphan}. The linker places it somewhere without a warning: if writable, right after \cc{.data}, that is, \textbf{beyond} \cc{\_edata}. The copy loop stops earlier, so the variable is \textbf{not initialised}. Fix: name it in the script, inside \cc{.data}.
+\end{pitfallbox}
+
+\section{Which section does a declaration go to}
+\srcnote{week 2 notes, ``Which Section Does a Declaration Go To?''; week 2 self-assessment, 3 and 3b}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.3cm} l l L@{}}
+\toprule
+\textbf{declaration} & \textbf{section} & \textbf{in Flash?} & \textbf{why} \\
+\midrule
+\cc{const int limit = 100;} & \cc{.rodata} & yes & never changes \\
+\cc{int counter = 5;} & \cc{.data} & yes (the 5) & non-zero initial value \\
+\cc{int total;} & \cc{.bss} & no & without a value it is 0 \\
+\cc{int zero = 0;} & \cc{.bss} & no & \cc{= 0} is the same as writing nothing \\
+\cc{const char *g = "hi";} & \cc{g} in \cc{.data} & yes & the pointer is a variable you can modify \\
+& \cc{"hi"} in \cc{.rodata} & yes & the characters are constant \\
+\cc{char buffer[64];} & \cc{.bss} & no & \\
+\cc{int local = 7;} in a function & stack & no & no fixed address: does not appear in \cc{nm} \\
+\cc{static int s = 3;} in a function & \cc{.data} & yes & fixed address, appears as \cc{d s.0} \\
+functions & \cc{.text} & yes & code \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection*{Reading \texttt{nm} and \texttt{objdump}}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{\hspace{12pt}}l L@{}}
+\toprule
+\cc{T} & \cc{.text} & \cc{U} & not defined in this file \\
+\cc{R} & \cc{.rodata} (in the \cc{.axf} it appears as \cc{T}, because the script puts it in \cc{.text}) & \cc{W} & weak: can be replaced \\
+\cc{D} & \cc{.data} & \cc{A} & absolute value \\
+\cc{B} & \cc{.bss} & lowercase & symbol local to the file (\cc{static}) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\cc{nm -n} sorts by address. \cc{objdump -h} shows size, VMA and LMA of each section: for \cc{.data} they differ. \cc{objdump -s -j .data} shows the bytes. Memory is \textbf{little-endian}: the value 5 on 4 bytes is \cc{05 00 00 00}.
+
+\section{Reset: the hardware contract}
+\srcnote{week 2 notes, ``Reset: The Hardware Contract'' and ``The Vector Table''; prof's lecture-notes week 2, ``Reset: the hardware contract''}
+
+\begin{rulebox}[What the Cortex-M3 does on its own]
+\begin{enumerate}
+\item Loads into \textbf{SP} the word at address \cc{0x00000000}.
+\item Loads into \textbf{PC} the word at address \cc{0x00000004} and starts.
+\end{enumerate}
+Nothing else. Copying \cc{.data}, clearing \cc{.bss}, enabling faults: all software.
+\end{rulebox}
+
+Those two words are the start of the \textbf{vector table}: slot $N$ (address $4N$) holds the address of the handler of exception $N$; slot 0, which is not an exception, holds the initial SP.
+
+\begin{asmcode}
+    .syntax unified
+    .cpu cortex-m3
+    .thumb
+    .section .isr_vector, "a", %progbits
+    .word _estack            /* slot 0: initial SP */
+    .word Reset_Handler      /* slot 1: initial PC */
+    .word NMI_Handler        /* slot 2 ... up to SysTick_Handler, slot 15 */
+\end{asmcode}
+
+\textbf{Thumb bit}: the Cortex-M3 only executes Thumb code, so every handler address must have \textbf{bit 0 set to 1}. \cc{.thumb\_func} before the function makes the linker set it. With the 16-word table \cc{Reset\_Handler} is at \cc{0x40} and the word at \cc{0x4} is \cc{0x41}. In gdb: \cc{x/2wx 0} gives \cc{0x20400000 0x00000041}.
+
+\subsection*{Why the basic version prints only one line}
+The starting program only has the two words and a \cc{Reset\_Handler} that calls \cc{main}. The string literal is in \cc{.rodata} (Flash) and is printed. The global array \cc{data\_message[]} is in \cc{.data}: there is nothing in RAM, because \textbf{nobody copied the initial values}. There is no error, only the missing line.
+
+\section{Debugger and registers}
+\srcnote{week 2 notes, ``What is a Debugger?'' and ``The Cortex-M3 Registers''; prof's lecture-notes week 2, Unit 2; week 2 self-assessment, 7}
+
+\cc{make debug} starts the same QEMU as \cc{make run} with two more options: \cc{-S} (CPU halted before the first instruction) and \cc{-gdb tcp::1234} (gdb server on port 1234). In a second terminal:
+\begin{shcode}
+arm-none-eabi-gdb build/scratch-os.axf
+(gdb) target remote :1234          # connect to the server inside QEMU
+(gdb) break main                   # or stepi, continue
+(gdb) info registers sp pc lr
+(gdb) x/2wx 0                      # 2 words in hexadecimal; x/s = string
+(gdb) p/x $control                 # value of a register
+(gdb) display/i $pc                # show the next instruction at every step
+\end{shcode}
+Registers and memory are in QEMU, the \emph{remote target}. gdb needs the \cc{.axf} \textbf{only for the symbols}: names, types, lines.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+\cc{R0}--\cc{R12} & general purpose \\
+\cc{R13} = \cc{SP} & stack pointer; always a multiple of 4 (the two low bits are dropped) \\
+\cc{R14} = \cc{LR} & link register: return address of \cc{bl} \\
+\cc{R15} = \cc{PC} & program counter \\
+\cc{xPSR} & flags N, Z, C, V (bits 31--28), Thumb bit T (24), \textbf{exception number} (bits 8--0): 0 = Thread mode, otherwise Handler mode \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection*{Just enough assembly}
+ARM is a \textbf{load/store} architecture: computation happens only in registers; memory is touched only with \cc{ldr} and \cc{str}.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{\hspace{10pt}}l L@{}}
+\toprule
+\cc{ldr r1, [r0]} & \cc{r1 = *r0} & \cc{cmp r1, r2} & compares, sets the flags \\
+\cc{str r1, [r0]} & \cc{*r0 = r1} & \cc{bhs next} & branches if r1 $\ge$ r2 (unsigned) \\
+\cc{ldr r3, [r0], \#4} & \cc{r3 = *r0++} & \cc{b loop} & \cc{goto loop} \\
+\cc{strb r1, [r0, \#7]} & writes one byte at r0+7 & \cc{bl main} & calls, return address in \cc{LR} \\
+\cc{ldr r0, =X} & 32-bit constant & \cc{orr r1, r1, \#16} & \cc{r1 |= 16} \\
+\cc{movs r3, \#0} & \cc{r3 = 0} & \cc{cpsid i} / \cc{cpsie i} & masks / unmasks interrupts \\
+\bottomrule
+\end{tabularx}
+\end{center}
+An instruction is 16 or 32 bits long, so it cannot hold an arbitrary 32-bit constant. With \cc{ldr r0, =X} the assembler puts the constant in a nearby table, the \textbf{literal pool} (placed by \cc{.ltorg}), and loads it relative to the PC: in gdb you read \cc{ldr r0, [pc, \#92]}.
+
+\enlargethispage{2\baselineskip}
+\section{The \texttt{Reset\_Handler}, step by step}
+\srcnote{week 2 notes, ``The Plan for Reset\_Handler'' and steps 1--9; prof's lecture-notes week 2, steps 1--9; week 2 self-assessment, 8--12}
+
+\begin{asmcode}
+    .thumb_func
+Reset_Handler:
+    cpsid i                    /* 1. mask interrupts */
+    ldr  r0, =_estack          /* 2. stack pointer */
+    mov  sp, r0
+    ldr  r0, =_sidata          /* 3. copy .data: r0 = src (Flash) */
+    ldr  r1, =_sdata           /*                 r1 = dst (RAM)   */
+    ldr  r2, =_edata           /*                 r2 = end         */
+copy_data:
+    cmp  r1, r2
+    bhs  copy_data_done
+    ldr  r3, [r0], #4
+    str  r3, [r1], #4
+    b    copy_data
+copy_data_done:
+    ldr  r1, =_sbss            /* 4. clear .bss */
+    ldr  r2, =_ebss
+    movs r3, #0
+zero_bss:
+    cmp  r1, r2
+    bhs  zero_bss_done
+    str  r3, [r1], #4
+    b    zero_bss
+zero_bss_done:
+    ...                        /* 5-8. VTOR, SHCSR, CCR, priorities */
+    cpsie i                    /* 9. unmask interrupts */
+    bl   main
+hang:   b   hang                /* main must not return */
+    .ltorg
+\end{asmcode}
+In C the two loops are:
+\begin{ccode}
+uint32_t *src = &_sidata, *dst = &_sdata;
+while (dst < &_edata) *dst++ = *src++;
+for (dst = &_sbss; dst < &_ebss; ) *dst++ = 0;
+\end{ccode}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\textbf{step} & \textbf{what} & \textbf{why} \\
+\midrule
+1 & \cc{cpsid i} & \cc{PRIMASK} = 1. A handler that ran now would use globals that are not ready. An interrupt that arrives is \textbf{not lost}: it stays \emph{pending} and runs after \cc{cpsie i} \\
+2 & \cc{SP = \_estack} & the hardware already did it at reset, but not if you arrive from a bootloader or a debugger \\
+3 & copy \cc{.data} & the initial values are in Flash. Word by word: the script aligns to 4 \\
+4 & clear \cc{.bss} & C promises zero, but at power-on RAM holds random values (QEMU clears it, so the bug does not show there) \\
+5 & \cc{VTOR} & where the vector table is \\
+6 & \cc{SHCSR} & one handler for each type of fault \\
+7 & \cc{CCR} & division by zero becomes a fault \\
+8 & \cc{SHPR1..3} & priorities of the system exceptions \\
+9 & \cc{cpsie i}, \cc{bl main} & now everything is ready \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection*{Breaking the stack on purpose}
+\begin{itemize}
+\item \cc{SP = 0x30000000} (where there is no RAM): the first write to the stack faults; to enter the handler the CPU must save the registers \textbf{on the same stack}, and fails again. This is \textbf{lockup}: QEMU stops with \emph{can't escalate 3 to HardFault}.
+\item \cc{SP = 0x20000001}: the two low bits are dropped, SP is \cc{0x20000000}, the bottom of RAM. The stack grows below RAM, where QEMU ignores writes: \textbf{no message, no output}.
+\end{itemize}
+
+\section{Exceptions and faults}
+\srcnote{week 2 notes, ``Exceptions and Faults'', ``Completing the Vector Table'' and steps 5--8; prof's lecture-notes week 2, steps 5--8}
+
+An \textbf{exception} is an event that stops the current code and starts a handler. A \textbf{fault} is an exception caused by a program error; an interrupt is an exception caused by a device.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}r l l L@{}}
+\toprule
+\textbf{no.} & \textbf{name} & \textbf{priority} & \textbf{when} \\
+\midrule
+1 & Reset & $-3$ & power-on or reset \\
+2 & NMI & $-2$ & non-maskable interrupt \\
+3 & HardFault & $-1$ & any fault without an enabled handler \\
+4 & MemManage & \cc{0x00} & MPU violation \\
+5 & BusFault & \cc{0x00} & access refused by the bus \\
+6 & UsageFault & \cc{0x00} & invalid instruction, division by zero \\
+11 & SVCall & \cc{0x80} & \cc{svc} instruction \\
+14 & PendSV & \cc{0xE0} & software request that can be deferred (context switch) \\
+15 & SysTick & \cc{0xE0} & system timer \\
+16+ & IRQ 0, 1, ... & & peripheral interrupts \\
+\bottomrule
+\end{tabularx}
+\end{center}
+(7--10 and 13 are reserved, 12 is DebugMonitor.) \textbf{Lower number = more urgent.} The three negative priorities are fixed, so they always beat the configurable ones.
+
+\subsection*{Default handlers with weak symbols}
+Every slot must hold a valid address. Instead of writing all the functions, each name is a \textbf{weak} alias of a single \cc{Default\_Handler} (infinite loop):
+\begin{asmcode}
+    .weak UsageFault_Handler
+    .thumb_set UsageFault_Handler, Default_Handler
+\end{asmcode}
+If you define a C function with the same name (a \emph{strong} symbol), the linker uses yours. The C equivalent is \cc{\_\_attribute\_\_((weak, alias("Default\_Handler")))}. If you misspell the handler name you get no error: the default one runs and the program hangs silently.
+
+\subsection*{The configuration registers}
+They are at fixed addresses in the System Control Block. Use \cc{volatile} pointers and \textbf{read-modify-write}, so that you do not clear the other bits:
+\begin{ccode}
+#define SCB_SHCSR (*(volatile uint32_t *)0xE000ED24)
+SCB_SHCSR |= 0x00070000;       /* bit 16, 17, 18 */
+\end{ccode}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L L@{}}
+\toprule
+\textbf{register} & \textbf{address} & \textbf{what you write} & \textbf{in gdb at \cc{main}} \\
+\midrule
+\cc{VTOR} & \cc{0xE000ED08} & 0: vector table base & \cc{0x00000000} \\
+\cc{SHCSR} & \cc{0xE000ED24} & bits 16 MEM, 17 BUS, 18 USG \cc{FAULTENA} & \cc{0x00070000} \\
+\cc{CCR} & \cc{0xE000ED14} & bit 4 \cc{DIV\_0\_TRP} & \cc{0x00000210} \\
+\cc{SHPR1..3} & \cc{0xE000ED18} & one byte per exception & \cc{0x00000000 0x80000000 0xE0E00000} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{itemize}
+\item \textbf{VTOR}: at every exception the CPU reads the handler from address \cc{VTOR + 4 * N}. You change it when a bootloader occupies address 0 and the application has its own table higher up, or to keep the table in RAM. The base must be aligned (at least 128 bytes).
+\item \textbf{CCR}: bit 9 (\cc{STKALIGN}) is already 1 at reset, hence \cc{0x200 + 0x10 = 0x210}. Bit 3 (\cc{UNALIGN\_TRP}) stays 0.
+\item \textbf{SHPR}: 12 bytes from \cc{0xE000ED18}, where \cc{prio[N-4]} is exception $N$. SVCall (11) is \cc{prio[7]}, PendSV \cc{prio[10]}, SysTick \cc{prio[11]}. Write them with \cc{strb}. Little-endian: byte 0 is the rightmost one, so \cc{prio[7]} is the first byte of \cc{0x80000000}.
+\end{itemize}
+
+\begin{rulebox}[\texttt{x / 0} on the Cortex-M3: three cases (a classic question)]
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\cc{DIV\_0\_TRP} & \cc{USGFAULTENA} & \textbf{result} \\
+\midrule
+0 & 0 or 1 & no fault, the quotient is silently \textbf{0} \\
+1 & 0 & a fault that \textbf{escalates}: \cc{HardFault\_Handler} \\
+1 & 1 & \cc{UsageFault\_Handler}: you know what happened \\
+\bottomrule
+\end{tabular}
+\end{center}
+\cc{CCR} decides \textbf{whether} it is a fault, \cc{SHCSR} decides \textbf{which handler} gets it.
+\end{rulebox}
+
+To try it, the divisor must be \cc{volatile}: otherwise the compiler removes the division and the CPU never executes a \cc{udiv}. Fault handlers end in \cc{for(;;)}: a fault is a bug, there is no sensible way to continue.
+
+\subsection*{What a real chip adds: \texttt{SystemInit()}}
+QEMU skips the electrical problems. On silicon, before \cc{main}: \textbf{clock and PLL} (you start from a slow internal oscillator); \textbf{Flash wait states}, to be raised \textbf{before} the clock, otherwise the CPU reads wrong instructions; \textbf{watchdog}, to be disabled or fed, otherwise it resets during the copy; \textbf{FPU} to be switched on (\cc{CPACR}) on Cortex-M4F/M7, otherwise the first \cc{float} gives a UsageFault; \textbf{C++ constructors} in \cc{.init\_array}.
+
+\section{Without an operating system: freestanding and semihosting}
+\srcnote{week 2 notes, ``Life Without an Operating System''; prof's lecture-notes week 2, Unit 3; week 2 self-assessment, 13--16}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{hosted} & \textbf{freestanding} \\
+\midrule
+example & a program on a PC & scratch-OS \\
+below the code & libc and operating system & nothing \\
+\cc{printf}, \cc{malloc}, \cc{exit} & available & not available, not even \cc{memcpy} \\
+who calls \cc{main()} & the libc start-up code (\cc{crt0}) & your own \cc{Reset\_Handler} \\
+available headers & all & only those \textbf{without code}: \cc{stdint}, \cc{stddef}, \cc{stdbool}, \cc{stdarg}, \cc{limits}, \cc{float} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection*{What is underneath \texttt{printf}}
+\cc{printf} only \textbf{formats}. To get the bytes out it calls \cc{write()}, a \textbf{system call}: the kernel, with a driver, sends them to the terminal. In the same way \cc{malloc} needs \cc{sbrk()} and \cc{exit} needs a system to return to. An embedded library such as \textbf{newlib} leaves these basic functions as \emph{stubs}, to be written for each board.
+
+In the course \cc{printf("hi")} fails \textbf{at link time} (\emph{undefined reference}), because \cc{-nostdlib} links no library. This is intentional: every byte that runs can be read in the repo.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+\cc{-ffreestanding} & the compiler does not assume that libc and an operating system exist \\
+\cc{-nostartfiles} & do not link \cc{crt0}: \cc{Reset\_Handler} takes its place \\
+\cc{-nostdlib} & no standard library and no start-up files \\
+\cc{-lgcc} & put back the compiler support routines (for example 64-bit division) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection*{Semihosting in C}
+\begin{ccode}
+static void semihost_write0(const char *message)
+{
+    register uint32_t    r0 __asm__("r0") = 0x04;     /* SYS_WRITE0 */
+    register const char *r1 __asm__("r1") = message;
+    __asm__ volatile ("bkpt 0xab" : : "r"(r0), "r"(r1) : "memory");
+}
+\end{ccode}
+\cc{register ... \_\_asm\_\_("r0")} forces the register required by the convention; \cc{volatile} stops the compiler from removing the instruction; \cc{"memory"} says that the assembly reads memory, so the string must be written \textbf{first}. It only works with a debugger or emulator attached: on a board on its own \cc{bkpt} halts the CPU. It is a trap towards someone more powerful, the same shape as a system call.
+
+\section{Privileges and system calls}
+\srcnote{week 2 notes, ``Privileged and Unprivileged Code on Cortex-M'' and following; week 2 self-assessment, 17--18}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L l@{}}
+\toprule
+\textbf{mode} & \textbf{when} & \textbf{privilege} \\
+\midrule
+Handler mode & inside an exception handler & \textbf{always} privileged \\
+Thread mode & normal code & privileged (at reset) \textbf{or} not \\
+\bottomrule
+\end{tabularx}
+\end{center}
+The Thread mode level is in the special register \cc{CONTROL}: bit 0 \cc{nPRIV} (1 = unprivileged), bit 1 \cc{SPSEL} (which stack pointer, week 4). It is not in memory: use \cc{mrs} and \cc{msr}.
+\begin{asmcode}
+    mrs r0, control
+    orr r0, r0, #1        /* nPRIV = 1 */
+    msr control, r0
+    isb                   /* flush the pipeline: instructions already fetched
+                             must be fetched again under the new rules */
+\end{asmcode}
+\textbf{It is a one-way street}: writing \cc{CONTROL} requires privilege, so whoever gave it up cannot take it back. You become privileged again only with a \textbf{reset} or inside an \textbf{exception}.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}L l@{}}
+\toprule
+\textbf{unprivileged code tries to...} & \textbf{hardware response} \\
+\midrule
+read or write the System Control Space (\cc{0xE000E000}+: SysTick, NVIC, SCB) & \textbf{BusFault} \\
+write \cc{CONTROL} to become privileged again & silently \textbf{ignored} \\
+\cc{cpsid i} / \cc{cpsie i} & silently \textbf{ignored} \\
+\cc{bkpt 0xab} (semihosting) & \textbf{HardFault}: QEMU refuses \\
+\cc{svc \#0} & \textbf{no fault}: \cc{SVC\_Handler} runs \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection*{\texttt{svc}: the door that stays open}
+\begin{center}
+\begin{tikzpicture}[font=\footnotesize, >=Stealth, b/.style={draw, rounded corners=2pt, align=center, minimum width=4.6cm, minimum height=0.75cm}]
+\node[b, fill=red!6] (a) {\cc{main}: \cc{svc \#0}};
+\node[b, fill=green!8, right=3cm of a] (h) {\cc{SVC\_Handler}: prints, configures};
+\node[b, fill=red!6, below=0.7cm of a] (n) {next instruction, \cc{nPRIV} still 1};
+\draw[->] (a) -- node[above] {exception 11} (h);
+\draw[->] (h.south) |- node[below, pos=0.75] {exception return} (n.east);
+\node[above=1pt of a, black!65] {Thread mode, unprivileged};
+\node[above=1pt of h, black!65] {Handler mode, privileged};
+\end{tikzpicture}
+\end{center}
+Privilege is \textbf{borrowed} for the duration of the handler, and it is the handler that decides what to execute, not the caller. The number \cc{\#n} is encoded in the instruction: a real kernel reads it to know which service is needed (week 4).
+
+A normal C function can act as a handler, because the hardware saves and restores exactly the \emph{caller-saved} registers. \cc{SVC\_Handler} \textbf{returns}, unlike the fault handlers: \cc{svc} is a request, not an error.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{Linux} & \textbf{Cortex-M3 in the course} \\
+\midrule
+restricted code & program in user mode & \cc{main} after \cc{nPRIV = 1} \\
+trap instruction & \cc{syscall} (x86-64), \cc{svc} (ARM) & \cc{svc \#0} \\
+privileged side & kernel & \cc{SVC\_Handler} \\
+service & \cc{write()} & semihosting print \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{pitfallbox}[\texttt{\$control} inside a handler]
+In \cc{SVC\_Handler} gdb still shows \cc{\$control = 0x1}. It is not an error: \cc{nPRIV} concerns \textbf{Thread mode only}. The handler is privileged because it runs in Handler mode.
+\end{pitfallbox}
+
+\subsection*{The final result: four lines, four proofs}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}L L@{}}
+\toprule
+\textbf{output} & \textbf{what it proves} \\
+\midrule
+\cc{main: privileged hello} & the \cc{Reset\_Handler} reaches \cc{main} \\
+\cc{main: this text lives in .data} & the copy from LMA to VMA works \\
+\cc{SVC\_Handler: privileged code printing...} & a system call from unprivileged code works \\
+\cc{BusFault\_Handler: a bus fault happened} & the write to SysTick (\cc{0xE000E010}) is blocked, and \cc{SHCSR} sends it to the right handler \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{True or false}
+\begin{truefalse}
+1 & The CPU can execute directly from an SD card. & \textbf{False}: it is not on the bus, copy it to RAM first. \\
+2 & The hardware copies \cc{.data} to RAM at reset. & \textbf{False}: it only loads SP and PC. \\
+3 & \cc{.text} has VMA = LMA. & \textbf{True}: it runs from where it is stored. \\
+4 & A global \cc{int x = 0;} takes 4 bytes in Flash. & \textbf{False}: it is in \cc{.bss}. \\
+5 & Removing \cc{KEEP} always breaks the boot. & \textbf{False}: only with \cc{-{}-gc-sections}. \\
+6 & The linker checks on its own that heap and stack do not collide. & \textbf{False}: you need the hand-written \cc{ASSERT}. \\
+7 & An interrupt that arrives with \cc{PRIMASK} = 1 is lost. & \textbf{False}: it stays pending. \\
+8 & Priority \cc{0x80} is more urgent than \cc{0x00}. & \textbf{False}: lower number = more urgent. \\
+9 & With the reset values \cc{x/0} gives a HardFault. & \textbf{False}: it returns 0. \\
+10 & Unprivileged code can set \cc{nPRIV} back to 0. & \textbf{False}: the write is ignored. \\
+11 & \cc{cpsid i} from unprivileged code gives a fault. & \textbf{False}: it is ignored. \\
+12 & A handler is always privileged. & \textbf{True}: Handler mode. \\
+13 & gdb runs the program on the PC. & \textbf{False}: QEMU runs it; gdb uses the ELF file for the symbols. \\
+\end{truefalse}
+
+\section{Open questions}
+\qa{1. Why does \texttt{.data} need two addresses while \texttt{.text} needs one?}{\texttt{.data} holds variables that the program writes, so it must live in RAM (VMA), but RAM loses its contents at power-off, so the initial values are stored in Flash (LMA). The boot code copies them. \texttt{.text} is never written and Flash is on the bus, so it runs from where it is stored: VMA = LMA.}
+\qa{2. What does the CPU do at reset, and what is left to software?}{The hardware loads SP from address \texttt{0x0} and PC from address \texttt{0x4}, and starts. Software must do the rest: copy \texttt{.data}, clear \texttt{.bss}, set VTOR, enable the fault handlers, set the priorities, enable interrupts, call \texttt{main}.}
+\qa{3. Why is \texttt{cpsid i} the first instruction of \texttt{Reset\_Handler}?}{Nothing is ready: globals are not initialised and the configuration is incomplete, so an interrupt handler would run on a half-built system. Interrupts that arrive while PRIMASK is 1 become pending and run after \texttt{cpsie i}.}
+\qa{4. What do SHCSR bits 16--18 do?}{They enable the MemManage, BusFault and UsageFault handlers. When a bit is 0, that fault escalates to HardFault, so the program stops but you do not know what kind of fault it was.}
+\qa{5. What is VTOR for?}{It holds the base address of the vector table: on exception $N$ the CPU reads the handler address from VTOR + 4$N$. It must be changed when the table is not at address 0, for example when a bootloader is there or when the table is in RAM.}
+\qa{6. Why is \texttt{svc} a system call?}{Restricted code cannot do the job itself, so it traps into code that can. \texttt{svc} raises an exception; the handler runs in Handler mode, always privileged, performs the service and returns. The caller is still unprivileged: privilege was only borrowed. On Linux \texttt{syscall} and the kernel do the same.}
+\qa{7. Why is there no \texttt{printf} in the course image?}{\texttt{printf} only formats text; to send bytes out it needs \texttt{write()}, a system call of an OS that does not exist here. We also link with \texttt{-nostdlib}, so \texttt{printf} itself is missing and the link fails with an undefined reference.}
+\qa{8. What is the literal pool?}{A small table of 32-bit constants placed by the assembler near the code (\texttt{.ltorg}). An instruction is only 16 or 32 bits long and cannot contain any 32-bit constant, so \texttt{ldr r0, =X} becomes a load relative to the PC.}
+
+\section{Exercises}
+\exer{1. Sections}{like week 2 self-assessment, 3}
+For each name: section, and bytes in Flash. \cc{static char log[256];} \quad \cc{const uint8\_t key[16] = \{1,2\};} \quad \cc{uint16\_t speed = 300;} \quad \cc{char *p;}
+
+\exer{2. Vector table}{week 2 notes, ``The Vector Table''}
+\cc{x/4wx 0} shows \cc{0x20400000 0x00000041 0x00000095 0x00000095}. Where does the stack start? At which address is \cc{Reset\_Handler}? Why are the last two words equal?
+
+\exer{3. Priority}{week 2 notes, step 8}
+At which address do you write the PendSV priority byte? In which position of the \cc{SHPR3} word does gdb show it?
+
+\exer{4. Overflow}{week 2 notes, ``Overflowing a Region''}
+\cc{FLASH} has \cc{LENGTH = 2K}. The section sizes are: \cc{.isr\_vector} 64, \cc{.text} with \cc{.rodata} 1900, \cc{.data} 120, \cc{.bss} 500. What does the linker say?
+
+\exer{5. What happens}{week 2 self-assessment, 10 and 17}
+\cc{main} has dropped its privileges, \cc{SHCSR} is 0, \cc{DIV\_0\_TRP} is 1. Say which handler runs for: (a) \cc{*(volatile uint32\_t *)0xE000E010 = 0}; (b) \cc{x / 0}; (c) \cc{svc \#0}.
+
+\subsection*{Solutions}
+\soln{1}{\cc{log}: \cc{.bss}, 0 bytes (local name, \cc{b} in \cc{nm}). \cc{key}: \cc{.rodata}, 16 bytes. \cc{speed}: \cc{.data}, 2 bytes. \cc{p}: \cc{.bss}, 0 bytes.}
+\soln{2}{The stack starts at \cc{0x20400000} and grows down. \cc{Reset\_Handler} is at \cc{0x40}: bit 0 of \cc{0x41} means Thumb. NMI (slot 2) and HardFault (slot 3) are both weak aliases of \cc{Default\_Handler}, at \cc{0x94}.}
+\soln{3}{PendSV is exception 14, so \cc{prio[10]}: \cc{0xE000ED18 + 10 = 0xE000ED22}. It is byte 2 of \cc{SHPR3} (\cc{0xE000ED20}), that is, the second pair of digits from the left: \cc{0xE0}\textbf{\cc{E0}}\cc{0000}.}
+\soln{4}{Flash holds $64 + 1900 + 120 = 2084$ bytes (\cc{.data} for its initial values, \cc{.bss} no). The region is 2048: \cc{region 'FLASH' overflowed by 36 bytes}.}
+\soln{5}{(a) BusFault is not enabled, so it escalates: \cc{HardFault\_Handler}. (b) It is a fault but \cc{USGFAULTENA} is 0: \cc{HardFault\_Handler}. (c) \cc{SVC\_Handler}, no fault: \cc{svc} does not depend on \cc{SHCSR}.}
+
+\begin{reviewsheet}
+\fsec{Sections}
+\cc{.text}, \cc{.rodata} & code and constants: in Flash, VMA = LMA \\
+\cc{.data} & globals with initial value $\ne 0$: VMA in RAM, LMA in Flash. \textbf{The \cc{Reset\_Handler} copies it} \\
+\cc{.bss} & globals with no value or 0: RAM only, \textbf{the \cc{Reset\_Handler} clears it} \\
+stack & local variables: they do not appear in \cc{nm}. A local \cc{static}, instead, is in \cc{.data} or \cc{.bss} \\
+orphan section & not named in the script: it is not initialised \\
+\fseg{Reset}
+hardware & \cc{SP} = word at \cc{0x0}; \cc{PC} = word at \cc{0x4}. Nothing else \\
+software & \cc{cpsid i}, SP, copy \cc{.data}, clear \cc{.bss}, \cc{VTOR}, \cc{SHCSR}, \cc{CCR}, \cc{SHPR}, \cc{cpsie i}, \cc{bl main} \\
+\fseg{Exceptions}
+numbers & 1 Reset, 2 NMI, 3 HardFault, 4 MemManage, 5 BusFault, 6 UsageFault, 11 SVCall, 14 PendSV, 15 SysTick, 16+ IRQ \\
+priority & lower number = more urgent. SVCall \cc{0x80}, PendSV and SysTick \cc{0xE0} \\
+\cc{x / 0} & \cc{DIV\_0\_TRP} = 0: gives 0. = 1 without \cc{USGFAULTENA}: HardFault. With it: UsageFault \\
+escalation & a fault whose handler is not enabled or cannot preempt: \textbf{HardFault} \\
+\fseg{Privileges}
+Handler mode & always privileged \\
+Thread mode & privileged at reset; \cc{nPRIV} = 1 drops it. Only \cc{svc} takes you back up \\
+unprivileged & access to \cc{0xE000E000}+: BusFault. \cc{CONTROL}, \cc{cpsid}: ignored. \cc{svc}: works \\
+freestanding & no libc and no OS: only headers without code. \cc{-ffreestanding -nostdlib -lgcc} \\
+\end{reviewsheet}
+\end{compact}

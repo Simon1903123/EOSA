@@ -1,0 +1,388 @@
+\begin{compact}{12}
+\chapter{Memory budgets and failure handling}
+
+The RAM of a board is fixed, and FreeRTOS and the application share it. Three parts: (1) count the reserved bytes and follow the heap requests by hand; (2) understand \textbf{why} a request fails and measure the stack; (3) put everything under a limit and decide what to do when a queue is full. It is the \textbf{last technical topic} of the course, and the prof said that the calculations of the first part are exam exercises.
+
+\section{Reserved does not mean used}
+\srcnote{week 12 notes, ``What does it mean to reserve RAM?'' -- ``How long does a buffer last?''}
+
+Every byte of RAM is \textbf{in use}, \textbf{reserved but not used}, or \textbf{nobody's}. Two questions, two numbers:
+\begin{itemize}
+\item \emph{Does the program fit on the board?} Add the \textbf{reservations} at their full size: an empty 1~KB stack counts as 1~KB.
+\item \emph{Is a reservation the right size?} \textbf{Measure} how much of it the program uses while it runs.
+\end{itemize}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{stack} & \textbf{heap} \\
+\midrule
+whose is it & one for each task (plus the system one) & a single one, shared by all \\
+who manages it & the CPU, with the function calls & the \textbf{allocator}, when you call it \\
+how long data last & until the function returns & from \cc{pvPortMalloc} to \cc{vPortFree} \\
+in the budget & \textbf{words $\times$ 4}, even if it is empty & all of it, even if nobody asks for anything \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{pitfallbox}[How much stack does a task need?]
+\textbf{Not} the sum of all the functions, but the \textbf{deepest call chain}. If \cc{f} returns and then \cc{g} starts, they use the same space: the larger of the two counts.
+\end{pitfallbox}
+
+\needspace{20\baselineskip}
+\section{Counting the RAM (ledger)}
+\srcnote{week 12 notes, ``Three lines in every RAM budget'' -- ``Exercise: count the reservations''; week 12 self-assessment, 1}
+
+\begin{rulebox}[Every reservation is counted exactly once]
+reserved RAM = system + \textbf{whole heap} + static tasks + static objects
+\begin{itemize}
+\item \textbf{task} = stack words $\times$ 4 + control block (TCB)
+\item \textbf{queue} = slots $\times$ message size + control block
+\end{itemize}
+\end{rulebox}
+\compactfig[0.95]{w12-u1-who-supplies.png}{The same task created in two ways. With \cc{xTaskCreate} the stack and the TCB are already inside the heap: do not add them.}
+\begin{itemize}
+\item \textbf{System}: startup and interrupt stack, idle task, kernel variables, padding. It is read from the \textbf{ELF} (\cc{.data} and \cc{.bss}), plus the stack. \textbf{Heap}: \cc{configTOTAL\_HEAP\_SIZE} in \cc{FreeRTOSConfig.h}.
+\item \textbf{Local variables} are already in the stack of their task. The TCB changes with the configuration: 72~B in week 12, but in the exercises the value is given.
+\item A request \textbf{to the heap} does not change the total, because the heap is already counted in full.
+\end{itemize}
+\textbf{Example.} 3\,072~B board: system 512, heap 1\,024, two static tasks (96 words, 80~B TCB), one static queue (8 slots of 12~B, 64~B control block).
+\begin{center}\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+system + heap & $512 + 1\,024 = 1\,536$ \\
+two tasks & $2 \cdot (96 \cdot 4 + 80) = 928$ \\
+queue & $8 \cdot 12 + 64 = 160$ \\
+\midrule
+\textbf{total} & \textbf{2\,624 B}, left $3\,072 - 2\,624 = $ \textbf{448} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\needspace{17\baselineskip}
+\section{How big is a block}
+\srcnote{week 12 notes, ``Why does the block need more bytes?''; code: \texttt{heap\_2.c}, \texttt{heap\_4.c}}
+
+\begin{rulebox}[From the requested bytes (payload) to the block]
+\[ \text{block} = n + 8 + \bigl(8 - (n \bmod 8)\bigr) \]
+8~B of \textbf{header} (how big the block is) + \textbf{padding} up to a multiple of 8. If $n$ is already a multiple of 8 the padding is \textbf{8, not 0}: block = $n + 16$.
+\end{rulebox}
+\compactfig[0.58]{w12-u1-block-bytes.png}{41 B requested, 56 B taken. 128 B requested, 144 B taken.}
+Quick check: the block is \textbf{always a multiple of 8}. \dimmed{(Added by me: this holds for the kernel of the course, V10.5.1; from V10.6.0 on the useless padding is gone.)}
+
+\section{First fit and best fit}
+\srcnote{week 12 notes, ``Choosing a block'' -- ``Worked example: X, Y and Z''; week 12 self-assessment, 2}
+
+\begin{itemize}
+\item \textbf{First fit} (\cc{heap\_4}): the \textbf{first} free block that is large enough, from the low addresses.
+\item \textbf{Best fit} (\cc{heap\_2}): the \textbf{smallest} among those large enough; on a tie, the one at the lowest address.
+\end{itemize}
+\begin{rulebox}[Method by hand]
+\begin{enumerate}
+\item Convert all the requests to blocks \textbf{first}.
+\item Write the list of the free blocks in address order.
+\item Choose the block and compute the remainder. \textbf{More than 16~B}: split, the remainder stays free in its place. \textbf{16 or less}: take the whole block.
+\item Rewrite the list and go to the next request.
+\end{enumerate}
+\textbf{Check}: bytes given away + free bytes = initial total.
+\end{rulebox}
+\textbf{Example.} Free 96, 64, 128, separated by blocks in use. Requests of 41, 73, 97~B: blocks of \textbf{56}, \textbf{88}, \textbf{112}.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+\textbf{block} & \textbf{first fit $\to$ free} & \textbf{best fit $\to$ free} \\
+\midrule
+56 & splits 96, remainder 40 $\to$ 40, 64, 128 & all of 64, remainder 8 $\to$ 96, 128 \\
+88 & splits 128, remainder 40 $\to$ 40, 64, 40 & all of 96, remainder 8 $\to$ 128 \\
+112 & \textbf{fails}: 144 free, the largest is 64 & all of 128, remainder 16 $\to$ none \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\compactfig[1]{w12-u1-fit-trace.png}{The two runs. With best fit the first one receives 64 B even though 56 are enough.}
+\begin{pitfallbox}
+Best fit is \textbf{not} always better. Free 144 and 104, blocks of 80, 56, 104: first fit serves them all, best fit is left with 24 and 88 and the last one fails.
+\end{pitfallbox}
+
+\section{The five FreeRTOS heaps and coalescing}
+\srcnote{week 12 notes, ``Splitting and joining'', ``Five ways FreeRTOS can manage the heap'', ``Can FreeRTOS join two free blocks?''}
+
+\textbf{Coalescing}: when you free a block, if the neighbour \textbf{before} or \textbf{after} is free, the two become a single one. It does not cross a block in use, and blocks in use never move.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{how it works} & \textbf{when} \\
+\midrule
+\cc{heap\_1} & allocates in sequence, never frees & objects created once; always the same time \\
+\cc{heap\_2} & best fit, \textbf{does not join} & many allocations, very few frees \\
+\cc{heap\_3} & \cc{malloc} and \cc{free} of the C library & the time depends on the library \\
+\cc{heap\_4} & first fit, \textbf{joins} & the general case \\
+\cc{heap\_5} & like \cc{heap\_4}, over several RAM regions & a block cannot span two regions \\
+\bottomrule
+\end{tabularx}
+\end{center}
+In \textbf{safety-critical} systems dynamic allocation is usually forbidden: everything is static, and you know in advance what happens.
+
+\needspace{20\baselineskip}
+\section{Why a request fails}
+\srcnote{week 12 notes, ``Why can a heap request fail?'', ``Exercise: diagnose the failure''; week 12 self-assessment, 3}
+
+\begin{rulebox}[The diagnosis, in this order]
+\begin{enumerate}
+\item Is the list of blocks healthy? If not (e.g.\ an address outside the heap): \textbf{corruption}, and the numbers prove nothing.
+\item Is the \textbf{total} free space smaller than the block needed? \textbf{Exhaustion}.
+\item Is the total enough, but not the \textbf{largest block}? \textbf{External fragmentation}.
+\end{enumerate}
+\end{rulebox}
+\textbf{Example}, a block of 104 is needed: free 48 and 40 next to each other, total 88: exhaustion. Free 64 and 64 with a block in use in between: total 128 but the largest is 64, fragmentation. A block of 128 with an address outside the heap: corruption.
+
+\begin{pitfallbox}
+Compare with the \textbf{block} (104), not with the requested bytes (89).
+\end{pitfallbox}
+
+\section{\texttt{heap.c}: the sequence to be able to redo}
+\srcnote{week 12 notes, ``heap.c: what is already in the base'' -- ``The hooks''; week 12 self-assessment, 4; \texttt{week-12/solution/apps/heap.c}}
+
+The program allocates A, B and C, then \textbf{all the rest} (the \emph{tail}), frees A and B, and asks for 352~B. Checked in QEMU with the two allocators:
+\begin{center}\small
+\begin{tabular}{@{}lrrl@{}}
+\toprule
+\textbf{step} & \textbf{block} & \textbf{free} & \textbf{free blocks} \\
+\midrule
+start & & 62\,248 & 1 \\
+A, 128 B & 144 & 62\,104 & 1 \\
+B, 256 B & 272 & 61\,832 & 1 \\
+C, 64 B & 80 & 61\,752 & 1 \\
+tail, 61\,736 B & 61\,752 & 0 & 0 \\
+free A & 144 & 144 & 1 \\
+free B & 272 & 416 & \cc{heap\_4}: 1 of 416; \cc{heap\_2}: 144 and 272 \\
+request 352 B & 368 & 48 & \cc{heap\_4}: succeeds; \cc{heap\_2}: \textbf{fails} \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{itemize}
+\item \textbf{Why is the tail \cc{xPortGetFreeHeapSize() - 16}?} The function gives the \textbf{total} free bytes, but every request costs 16 more. If you ask for the exact number, it fails.
+\item \textbf{Why occupy everything?} With the tail free, both would use it for the 352~B and you would not see the difference, which is the \textbf{joining} of the blocks, not first fit versus best fit.
+\item \cc{vPortFree(a)} knows how much to free because it reads the \textbf{header}, the 8~B before the pointer. \cc{(void) c;} frees nothing: it only avoids a warning.
+\end{itemize}
+\textbf{The hooks.} A hook is a function with a \textbf{fixed name}, written by you and called by the kernel, if you switched it on in \cc{FreeRTOSConfig.h}:
+\begin{center}\footnotesize
+\begin{tabular}{@{}l@{\hspace{8pt}}l@{}}
+\toprule
+\cc{configUSE\_MALLOC\_FAILED\_HOOK} = 1 & \cc{vApplicationMallocFailedHook()} \\
+\cc{configCHECK\_FOR\_STACK\_OVERFLOW} = 1 or 2 & \cc{vApplicationStackOverflowHook(task, name)} \\
+\bottomrule
+\end{tabular}
+\end{center}
+Linux stops the program with a segmentation fault. FreeRTOS does nothing by itself: \cc{pvPortMalloc} returns \cc{NULL}, always, and in the hook it is \textbf{you} who brings the system to a safe state. The hook says \emph{that} it failed, not \emph{why}.
+
+\section{Measuring the stack: high-water mark}
+\srcnote{week 12 notes, ``stack.c: what we want to know'' -- ``From the measure to the size of the stack''; week 12 self-assessment, 5}
+
+At creation FreeRTOS fills the stack with \cc{0xa5}. The function
+\begin{ccode}
+UBaseType_t free_words = uxTaskGetStackHighWaterMark(NULL);   /* NULL: io */
+\end{ccode}
+starts from the \textbf{bottom} (the lowest address) and counts the words still untouched: it is the \textbf{minimum} free space \textbf{since the task was created}, not the current one.
+\compactfig[1]{w12-u2-watermark.png}{The three measures are taken after \cc{work} returns: the stack pointer is always there, the mark stays where the deepest call got to.}
+\begin{rulebox}[From the measure to the size]
+use = reserved stack $-$ \textbf{smallest headroom}
+
+new size $\geq$ use $\cdot\, 1.25$ (the 25\% margin is an example, not a FreeRTOS rule)
+
+With 512 words and headroom 443, 389, 317: use $512 - 317 = \mathbf{195}$ words (780~B). $195 \cdot 1.25 = 243.75$, so at least \textbf{244}; with 256 there are 61 left. Then measure again.
+\end{rulebox}
+\begin{pitfallbox}
+\begin{itemize}
+\item The result is in \textbf{words}, not in bytes. A \textbf{small} number is a bad sign.
+\item It holds only for the calls you have \textbf{tried}: an error branch that never ran may use more.
+\item First save the measures, then print: \cc{printf} uses the stack too.
+\end{itemize}
+\end{pitfallbox}
+
+\section{Stack overflow: who notices?}
+\srcnote{week 12 notes, ``When does FreeRTOS check the stack?'' -- ``Why all this matters''; week 12 self-assessment, 6; code: \texttt{include/stack\_macros.h}}
+
+The heap is checked at every allocation. The stack is managed by the CPU, so FreeRTOS checks it \textbf{only at the context switch}, when the task leaves the CPU: the damage is already done.
+\compactfig[0.95]{w12-u2-check-timeline.png}{The deep call goes out of the stack and returns before the check: the pointer is valid again, only the traces are left.}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}c L L@{}}
+\toprule
+& \textbf{what it looks at} & \textbf{what it can miss} \\
+\midrule
+0 & nothing & everything \\
+1 & is the saved \textbf{stack pointer} still inside? & a call that went out and has already returned \\
+2 & are the \textbf{last 16 B} still \cc{0xa5}? & a write that skips those 16 B \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{pitfallbox}
+\begin{itemize}
+\item In class: ``2 also checks the pattern'', that is, both. In our port 2 checks \textbf{only} the pattern: the code is right.
+\item \textbf{No message does not mean no overflow.} The worst case is not the crash, it is the program that goes on with a changed variable (authenticated user, ABS).
+\item In \cc{STACK OVERFLOW in task depth}, \cc{depth} is the \textbf{name of the task}. A larger heap does not help: that stack is static.
+\end{itemize}
+\end{pitfallbox}
+
+\needspace{22\baselineskip}
+\section{Static creation}
+\srcnote{week 12 notes, Unit 3; week 12 self-assessment, 7; \texttt{week-12/solution/apps/budget.c}}
+
+The usual calls, plus \textbf{two pointers to our own memory}. No heap:
+\begin{ccode}
+static StackType_t   stack[256] __attribute__((aligned(8)));
+static StaticTask_t  tcb;
+static uint8_t       storage[8 * sizeof(Sample)];
+static StaticQueue_t control;
+
+task  = xTaskCreateStatic(f, "name", 256, NULL, 2, stack, &tcb);
+queue = xQueueCreateStatic(8, sizeof(Sample), storage, &control);
+\end{ccode}
+\begin{itemize}
+\item They are global variables: the memory is reserved \textbf{before} the program starts, and creating the objects does not change the count (in class the report came out identical three times).
+\item The \textbf{static} call returns the handle; the \textbf{dynamic} one is checked with \cc{pdPASS}.
+\item The \textbf{idle task} needs its memory too: the kernel asks for it with a function that we write, \cc{vApplicationGetIdleTaskMemory}.
+\item \textbf{How to measure it}: \cc{sizeof} for our variables, difference between linker-script symbols (\cc{\_ebss} $-$ \cc{\_sdata}, \dots) for the rest.
+\end{itemize}
+\textbf{The budget of \cc{budget.c}}, limit 4\,096~B: two tasks of 256 words, one queue of 8 slots of 128~B, 72~B control blocks. $2 \cdot (1\,024 + 72) + (1\,024 + 72) = \mathbf{3\,288}$~B, 808 left.
+
+\section{The queue is full: what to do?}
+\srcnote{week 12 notes, ``What happens when the queue is full?'' -- ``The design review: a smaller budget''; week 12 self-assessment, 7, 8}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+\textbf{policy} & \textbf{pros} & \textbf{cons} \\
+\midrule
+more slots & simple & RAM taken even when the queue is empty \\
+wait & loses nothing & the time of the task is \textbf{no longer predictable} \\
+drop the new one & the producer never stops for a slot & messages are lost: they must be \textbf{counted} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{ccode}
+if (xQueueSend(samples, sample, 0) != pdPASS)      /* 0: do not wait */
+    dropped++;
+unsigned queued = uxQueueMessagesWaiting(samples);
+if (queued > peak) peak = queued;                  /* peak occupancy */
+\end{ccode}
+Producer at priority 2, consumer at priority 1, 12 messages, 8 slots. The RAM is the same, only the \textbf{arrival times} change:
+\begin{center}\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+& \textbf{received} & \textbf{lost} & \textbf{peak} & \textbf{last} \\
+\midrule
+normal (one every 60 ms, read every 40 ms) & 12 & 0 & 1/8 & 11 \\
+burst (all together) & 8 & \textbf{4} & 8/8 & 7 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{rulebox}[Choosing the size of a queue]
+Remove the wait, count the \textbf{drops} and the \textbf{peak}, repeat with many inputs. Peak 1/8: you are wasting RAM. Drops: rethink the design. The worst burst comes from the \textbf{application}, not from the code.
+\end{rulebox}
+\textbf{If the limit goes down to 3\,072~B} (from the prof's notes, not discussed in class): the fixed part is $2 \cdot 1\,024 + 3 \cdot 72 = 2\,264$~B, \textbf{808~B} are left for the slots.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l r c L@{}}
+\toprule
+\textbf{slots} & \textbf{total} & \textbf{burst: received, lost} & \textbf{when it is fine} \\
+\midrule
+$4 \times 128$ B & 2\,776 B & 4, 8 & the whole message is needed \\
+$8 \times 64$ B & 2\,776 B & 8, 4 & 64 B contain \textbf{everything} that is needed \\
+$12 \times 64$ B & 3\,032 B & 12, 0 & as above, but only 40 B are left \\
+\bottomrule
+\end{tabularx}
+\end{center}
+A complete answer also says \textbf{what is lost and why it is acceptable}, not only that it fits.
+
+\section{True or false}
+\begin{truefalse}
+1 & An empty stack does not count in the budget. & \textbf{False}: the whole reservation counts. \\
+2 & With \cc{xTaskCreate} the stack and the TCB are added to the count, besides the heap. & \textbf{False}: they are already inside the heap. \\
+3 & 128 B need 136 B of heap. & \textbf{False}: 144, the padding is 8. \\
+4 & If 16 B are left over, the block is split. & \textbf{False}: only if more than 16. \\
+5 & \cc{heap\_2} is best fit and does not join. & \textbf{True}. \\
+6 & Best fit fails less often than first fit. & \textbf{False}: it depends on the sequence. \\
+7 & 416 free B are always enough for 352. & \textbf{False}: \textbf{one} block of 368 is needed. \\
+8 & Without a hook, \cc{pvPortMalloc} does not report the error. & \textbf{False}: it returns \cc{NULL} anyway. \\
+9 & The high-water mark is the stack free now. & \textbf{False}: it is the all-time minimum, in words. \\
+10 & The stack is checked at every call. & \textbf{False}: only at the context switch. \\
+11 & Method 1 can miss an overflow that has already returned. & \textbf{True}. \\
+12 & Creating a static queue increases the reserved RAM. & \textbf{False}: it was already reserved. \\
+13 & Without a heap the idle task is not needed. & \textbf{False}: we supply its memory. \\
+14 & With timeout 0 the message always arrives. & \textbf{False}: when the queue is full the new one is lost. \\
+\end{truefalse}
+
+\section{Open questions}
+\qa{1. What is the difference between reserved and used memory?}{A reservation is a range of addresses dedicated to one purpose, even if it is empty. To check that a program fits the board, add all the reservations at their full size. To check whether one reservation has the right size, measure how much of it is used at run time.}
+\qa{2. Compare the stack and the heap.}{Each task has its own stack; the CPU manages it with the function calls, and a local variable disappears when its function returns. The heap is one pool for everybody; a block lives from the allocation to an explicit free, whatever function is running.}
+\qa{3. What changes in the budget between static and dynamic creation?}{With static creation the application supplies the stack and the control block, so they are two more reservations outside the heap. With dynamic creation they come from the FreeRTOS heap, which is already counted at its full size.}
+\qa{4. A request for memory fails. How do you find the cause?}{First check that the list of free blocks is valid: if not, it is corruption. Then compare the block you need with the total free space: if the total is smaller, it is exhaustion. If the total is enough but the largest free block is not, it is external fragmentation.}
+\qa{5. Compare heap\_2 and heap\_4.}{heap\_2 uses best fit and never joins free neighbours. heap\_4 uses first fit and joins a freed block with the free blocks next to it. With the same free bytes, heap\_4 can serve a large request that heap\_2 cannot.}
+\qa{6. What is a hook function?}{A function with a fixed name, written by the application and called by the kernel when something happens, if the configuration enables it. The malloc failed hook is where you bring the system to a safe state. It says that a request failed, not why.}
+\qa{7. How does the high-water mark work?}{When a task is created, its stack is filled with a known value. The function counts, from the end of the stack, how many words still have that value. The result is the smallest free space since the task was created, in words.}
+\qa{8. Why can FreeRTOS miss a stack overflow?}{It checks only at a context switch. Method 1 looks at the stack pointer, which may be valid again if the deep call has returned. Method 2 looks at the last 16 bytes, and a write can jump over them. Neither prevents the damage.}
+\qa{9. What can you do when a queue is full?}{Make it larger, which costs RAM even when it is empty; wait, which makes the timing of the sender unpredictable; or drop the new record and count the drops. The choice depends on what the application can lose.}
+\qa{10. Why do safety-critical systems avoid dynamic allocation?}{A request can fail at run time, and its duration depends on the state of the heap. With static allocation all the memory is reserved before the program starts, so you know the answer in advance.}
+
+\section{Exercises}
+Rules of \cc{heap\_2} and \cc{heap\_4} of the course; one stack word = 4~B.
+
+\exer{1. The ledger}{week 12 self-assessment, 1}
+4\,096~B board. System 640~B, heap 1\,024~B, two static tasks (96 and 128 words, 80~B TCB), one static queue (6 slots of 24~B, 64~B control block). (a) How much is reserved and how much is left? (b) A request of 256~B to the heap succeeds: what changes?
+
+\exer{2. The same ledger, dynamic}{\dimmed{added by me}}
+As in exercise 1, but the two tasks are created with \cc{xTaskCreate}. (a) How much is reserved? (b) How many bytes of heap do the two tasks use? Is the heap enough?
+
+\exer{3. Blocks}{\dimmed{added by me}}
+Block size for payloads of 1, 24, 50, 63, 200~B.
+
+\exer{4. The two policies}{week 12 notes, ``Exercise: trace both policies''}
+Free 112 and 72, separated by a block in use. Requests of 49 and then 89~B, with first fit and with best fit. If one fails: total free, largest block, cause.
+
+\exer{5. The two policies, three requests}{week 12 self-assessment, 2}
+Free 112, 80, 160, separated by blocks in use. Requests of 56, 89, 129~B.
+
+\exer{6. The diagnosis}{week 12 self-assessment, 3}
+A block of 120~B is needed. (a) Free 48 and 64. (b) Free 72 and 72, with a block in use in between. (c) A block of 160 with an address outside the heap.
+
+\exer{7. Coalescing}{\dimmed{added by me}, checked in QEMU (\cc{heap\_4} case)}
+In \cc{heap.c}, with everything occupied, free A (144), then C (80), then B (272). Total, largest block and number of blocks after each free, with \cc{heap\_4}. And at the end with \cc{heap\_2}?
+
+\exer{8. Stack}{\dimmed{added by me}}
+A task has 384 words; the measures are 210, 96 and 148. (a) Maximum use in words and bytes. (b) Minimum size with the 25\% margin.
+
+\exer{9. Burst}{week 12 self-assessment, 7 and 8, with other numbers}
+Tasks and queue as in \cc{budget.c}, but 5 slots of 96~B, a burst of 9 messages, producer at the higher priority and send with timeout 0. (a) RAM of the application. (b) Received, lost, peak, number of the last one (from 0).
+
+\subsection*{Solutions}
+\soln{1}{(a) Tasks: $96 \cdot 4 + 128 \cdot 4 + 2 \cdot 80 = 1\,056$. Queue: $6 \cdot 24 + 64 = 208$. Total $640 + 1\,024 + 1\,056 + 208 = \mathbf{2\,928}$~B, \textbf{1\,168} left. (b) Nothing: the heap is already counted in full.}
+\soln{2}{(a) $640 + 1\,024 + 208 = \mathbf{1\,872}$~B: the tasks are inside the heap. (b) Four blocks, all from payloads that are multiples of 8, so + 16: $384 + 16 = 400$, $512 + 16 = 528$, two TCBs of $80 + 16 = 96$. Total $\mathbf{1\,120}$~B: more than 1\,024, the heap \textbf{is not enough}. The board is enough, the heap is not.}
+\soln{3}{$1 + 8 + 7 = \mathbf{16}$; $24 + 16 = \mathbf{40}$; $50 + 8 + 6 = \mathbf{64}$; $63 + 8 + 1 = \mathbf{72}$; $200 + 16 = \mathbf{216}$.}
+\soln{4}{Blocks of \textbf{64} and \textbf{104}. First fit: 64 in 112, remainder 48, free 48 and 72; 104 \textbf{fails}, total 120, the largest 72: fragmentation. Best fit: 64 takes all of 72 (remainder 8), 104 takes all of 112 (remainder 8): both served, no free block.}
+\soln{5}{Blocks of \textbf{72}, \textbf{104}, \textbf{144}. First fit: 112 $\to$ 40; 160 $\to$ 56; free 40, 80, 56, the third one \textbf{fails} (total 176, the largest 80). Best fit: all of 80, all of 112, all of 160 (remainder 16, no split): succeeds. Check of the first fit: $72 + 104 + 176 = 352 = 112 + 80 + 160$.}
+\soln{6}{(a) Exhaustion, 112 in all. (b) Fragmentation, 144 in all but the largest is 72. (c) Corruption.}
+\soln{7}{\cc{heap\_4}: 144, 144, 1 block; 224, 144, 2 blocks (B in between is in use); 496, 496, \textbf{1 block}. With \cc{heap\_2}: 496 in all, but three blocks of 144, 272 and 80.}
+\soln{8}{(a) $384 - 96 = \mathbf{288}$ words = 1\,152~B. (b) $288 \cdot 1.25 = \mathbf{360}$ words: with 384 the margin is already there.}
+\soln{9}{(a) $2 \cdot 1\,024 + 3 \cdot 72 + 5 \cdot 96 = \mathbf{2\,744}$~B. (b) 5 received, 4 lost, peak 5/5, last one \textbf{4}: messages 0 to 4 get in.}
+
+\begin{reviewsheet}
+\fsec{Counting the RAM}
+total & system + whole heap + static tasks + static objects, each one \textbf{once} \\
+task, queue & words $\times$ 4 + TCB; slots $\times$ message + control block \\
+dynamic & stack and TCB are already in the heap \\
+stack of a task & the \textbf{deepest} call chain, not the sum \\
+\fseg{Heap}
+block & $n + 8 + (8 - n \bmod 8)$; $n$ multiple of 8: $n + 16$ \\
+it is split & only if \textbf{more than 16 B} are left over \\
+first fit, best fit & the first one that fits; the smallest one that fits \\
+\cc{heap\_1} -- \cc{heap\_5} & never frees; best fit without joining; \cc{malloc}; first fit and joins; like 4 over several regions \\
+diagnosis & broken list: corruption. Total $<$ block: exhaustion. Largest $<$ block: fragmentation \\
+check & bytes given + free = initial total \\
+\fseg{Stack}
+high-water mark & all-time minimum free space, in \textbf{words} \\
+new size & (reserved $-$ minimum headroom) $\times$ 1.25, then measure again \\
+overflow & checked only at the context switch. 1: pointer; 2: last 16 B \\
+\fseg{Queues and budget}
+static & \cc{xTaskCreateStatic(..., stack, \&tcb)}, \cc{xQueueCreateStatic(n, size, storage, \&ctrl)} \\
+send without waiting & timeout 0; if it is not \cc{pdPASS}, a drop: the \textbf{new} one is lost \\
+full queue & more slots (RAM), wait (not predictable), drop (losses) \\
+burst of $m$ on $k$ slots & $k$ received, $m - k$ lost, if the consumer never runs in between \\
+\end{reviewsheet}
+\end{compact}

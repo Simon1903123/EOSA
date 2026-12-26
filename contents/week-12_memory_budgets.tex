@@ -1,0 +1,1378 @@
+\chapter{Memory budgets and failure handling in FreeRTOS}
+% Pagine ad altezza naturale in questo capitolo (come nelle week 8-11): l'impostazione precedente
+% viene salvata qui e ripristinata in fondo al capitolo.
+\makeatletter\let\wixSavedTextTop\@texttop\let\wixSavedTextBottom\@textbottom\makeatother
+\raggedbottom
+
+\section{Course information}
+\paragraph{The last two weeks.} Most of the topics are already covered, so weeks 12 and 13 are kept light: they refine what we know. The memory of this week is \textbf{the last technical topic of the course, and of the exam}; week 13 is dedicated to writing FreeRTOS programs, and to a mock exam (recorded and streamed, like the others). The recording of the lecture that was not held in class (week 11, Unit 3, flash memories) is in the list of recordings of the virtual classroom.
+
+\paragraph{The Git server.} During the first lecture (9 December) the course server was down for a hardware problem, and the material was on Discord; from the second lecture (10 December) it is back, and the professor can fix the accounts that still have problems.
+
+\paragraph{How the exam is made.} Said in class on 9 and 10 December, about the first part:
+\begin{itemize}
+    \item \textbf{five exercises in one hour}: more or less 10 minutes each. The most important thing to train is \textbf{how you allocate your time}: solve the mock exams with a timer; if you finish in 50 minutes it is good, and the last 10 are for reviewing;
+    \item there is \textbf{always} one exercise on \textbf{scheduling} and one on \textbf{semaphores or this type of things}; the other three \textbf{rotate} over all the topics, because the exam must not have a fixed structure that you can learn by heart. So the mock exams show the structure, they do not cover every topic: you still have to study everything;
+    \item it is given on \textbf{Moodle}. About five mock exams are published, first as documents, then on the platform too, to become familiar with the interface. The mock exam solved in class is in the notes of week 13.
+\end{itemize}
+In the \textbf{second part} (for those not doing the project) you write a FreeRTOS application: week 13 solves examples of it step by step.
+
+\section{Where we are}
+In week 4 we studied how an operating system handles memory, and that there are different ways to do it. We also said many times that in an embedded system the amount of memory is very limited. This week goes back to memory from the \textbf{practical} side, with three questions: how do you know \textbf{how much memory your program takes}? How does the operating system \textbf{take memory} from the available budget? What do you do when the program needs \textbf{more than expected}?
+
+You all grew up with computers with a lot of memory, and virtual memory on top of it, so when you write a program you probably think of memory as an \textbf{infinite resource}: you never stop to ask how many bytes you are using, or whether one choice takes more memory than another. In an embedded system this is a real issue. An embedded board has a \textbf{fixed} amount of RAM, which the application and FreeRTOS must share, and a program that runs today can still run out of space under a heavier load.
+\begin{itemize}
+    \item A \textbf{memory budget} decides how many bytes each part of the program can have, and checks that the parts that need RAM \textbf{at the same time} fit together. It tells you \textbf{what fits}.
+    \item \textbf{Failure handling} decides what to do when a limit is reached: skip work that the program can do without, or stop safely, rather than carry on with missing data or damaged memory. Even very good programmers, who pay attention, can end up in a bad situation: the program must have an answer ready. Testing under load tells you \textbf{what happens at the limit}.
+\end{itemize}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-where-we-are.png}
+    \caption{Week 4 was about how an operating system manages memory. This week is about counting the bytes of one program, and about what happens when they are not enough.}
+\end{figure}
+The path has three steps:
+\begin{itemize}
+    \item \textbf{Unit 1, Account for RAM} (on paper): count how the program reserves RAM, build a budget, and follow by hand the requests to a heap.
+    \item \textbf{Unit 2, Diagnose memory failures} (code): run two small programs, one that makes a heap request fail and one that measures how much stack a task has used; then generate a stack overflow and see who notices it.
+    \item \textbf{Unit 3, Make the budget explicit} (code): a producer and a consumer under a fixed limit, with every byte supplied by the application, and a queue that receives more than it can hold.
+\end{itemize}
+The first lecture (9 December) covered Unit 1 and the heap program of Unit 2; the second (10 December) the stack program and Unit 3.
+
+\section{Unit 1 - Account for RAM}
+This unit is all on paper. The idea: first, without any code, we learn to count how many bytes a program uses; if we can do that, we can \textbf{set a budget} and say whether the program fits our board. In Unit 2 we measure the same numbers inside FreeRTOS.
+
+\subsection{What does it mean to reserve RAM?}
+A \textbf{RAM reservation} is a range of memory addresses dedicated to a specific purpose. Both the operating system and the application make reservations: every task needs some memory, and so does the kernel itself. The important point is that \textbf{a reservation is not the memory in use}. Look at the whole memory of the board: every byte is in one of three states.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-reserved-used.png}
+    \caption{Unused bytes \emph{inside} a reservation are different from bytes that nobody has reserved. When you create a task, its stack may be empty, but it is all reserved.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{In use}: the task is running, and is storing information there.
+    \item \textbf{Reserved but not used}: the typical example is the stack given to a task when it is created. It may be empty, but it is taken: maybe it will be used later, and nobody else can have it.
+    \item \textbf{Not assigned} to anybody.
+\end{itemize}
+The two questions of the week need two different numbers:
+\begin{itemize}
+    \item \textbf{Does the program fit the board?} Add up the \textbf{reservations}, at their full size. We do not care if a task uses only a small portion of its own.
+    \item \textbf{Is one reservation large enough?} \textbf{Measure} how much of it the program uses while it runs. If the use is always small compared with the reservation, we did a bad job when we chose the size, and we can try to shrink it.
+\end{itemize}
+
+\subsection{The stack}
+To understand where the bytes go, go back to the first weeks, to cross-compiling and to where the variables of a program are allocated. Each FreeRTOS \textbf{task} has its own \textbf{stack}: every time we create a task, we assign it one. The stack holds the information of the functions that have \textbf{started but not yet returned}: local variables, saved registers, return addresses.
+\begin{itemize}
+    \item The \textbf{reservation is fixed}: you choose the size at creation, and it does not change.
+    \item The \textbf{use is dynamic}, and it is not under our control: it is managed by the CPU and by the behaviour of the function calls. Entering a function pushes its local variables; leaving it removes them, and the next call can reuse the same space.
+    \item So a local variable lives only as long as its function. The task itself is a function: the variables local to the task function live as long as the task.
+\end{itemize}
+Remember that the operating system has a stack too, not only the tasks (on our board, the main stack, used at startup and by the interrupts).
+
+\subsection{The heap}
+The second kind of memory was mentioned a few times, but we never used it in an explicit way. The \textbf{heap} is not a different memory: everything is in RAM, and only the way the region is \textbf{managed} changes. The heap is a \textbf{pool} of RAM, usually not assigned to a single task, from which the program can ask for memory \textbf{while it runs}. The code that keeps track of which pieces (\textbf{blocks}) are free or in use is the \textbf{allocator}. You already know its life cycle from C and \texttt{malloc}, which is not the only function that uses a heap, just the one of the standard C library:
+\begin{enumerate}
+    \item \textbf{Allocate}: ask for memory. If a suitable free block exists, the allocator gives its address, and marks it as used: nobody else can get it. This is the equivalent of pushing something on the stack.
+    \item \textbf{Use} it: the block stays allocated also when the function that asked for it returns.
+    \item \textbf{Free} it: give it back, so that the allocator can use it for another request. This does \textbf{not} happen by itself, and it is the biggest difference with the stack: you must call a function. In our demos, freeing a block does not change the size of the reserved heap.
+\end{enumerate}
+For the budget, the heap is a reservation like the others: if you decide that it is some kilobytes, you reserve all of them, even if no task has asked for anything yet.
+
+\subsection{How long does a buffer last?}
+The two mechanisms side by side. The function \texttt{read\_sample()} needs 32 B to work with, for example an array of 8 integers of 4 bytes:
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-lifetime.png}
+    \caption{A local buffer exists only while the function runs. A block of the heap exists from the call to the allocator to the call that frees it, whatever function runs in between.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{On the stack}, what matters is the \textbf{function}. Before the call, no memory is used. As soon as you enter, the local buffer is on the stack; as soon as you exit, it is gone. Its address must not be used after the return.
+    \item \textbf{In the heap}, the function does not matter any more: what matters is \textbf{where you call the allocator}. From that point the memory is in use, whether you enter or leave functions, until somewhere you call the free function. So the function can give the address of the buffer to its caller, which must free it at the end.
+\end{itemize}
+
+\paragraph{The deepest chain, not the sum.} A consequence that is easy to get wrong. Take all the functions called by a task, add the sizes of all their variables, and use the result as the size of the stack: you are probably \textbf{over-designing} the system. The sum is right only if all the functions are called \textbf{one inside the other}. If the task calls a function, returns, and then calls another one, the two never need space together: with only one level of calls, you need the space for the function that uses the most.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-nested-calls.png}
+    \caption{Two functions called one after the other share the same stack space. The size to reserve is the peak of the deepest chain of calls.}
+\end{figure}
+You are the programmer, so you know the logic of your program: this is how you reason about the size of a stack. \textbf{Exam}: ``if somebody gives you a piece of code and asks you to reason on the size of the stack that the code needs to allocate, you need to remember these two mechanisms''.
+
+\subsection{Three lines in every RAM budget}
+Every time you write a program for FreeRTOS (which is our example, but this is true for any operating system), think about all the memory regions, and count \textbf{each reserved byte once}:
+\begin{itemize}
+    \item \textbf{System RAM}: what the operating system needs to run. To know it you must look inside the system: the stack used at startup and by the interrupts, and its many variables. Include the \textbf{padding}: if the CPU wants data aligned to 32 bits, the bytes lost to align it are memory that you cannot use, but they are part of the budget. System support can need buffers too: a file-system cache that holds two chunks of 512 B costs \textbf{1,024 B} of RAM for those copies, even if the file itself is on a storage device.
+    \item \textbf{Application storage outside the heap}: the tasks, with their stacks, when the program supplies them. A \textbf{global variable} can be counted as system memory or as part of one of the tasks: it is not important, as long as you count it \textbf{once}. If two tasks use the same variable, do not count it twice.
+    \item \textbf{The whole reserved heap}: also a global resource, also counted once. With FreeRTOS you choose its size in \texttt{FreeRTOSConfig.h}, and it is a big reservation that takes memory away from everything else.
+\end{itemize}
+Then add all the reservations: if the total is \textbf{larger} than the memory you have, you have a problem\footnote{In class: ``if the total number is \emph{lower} than the memory you have, you have a problem''. A slip: the problem is when the reservations are more than the memory.}.
+
+\subsection{The running example: two tasks and a queue}
+The example of the whole week is one that we already developed. A \textbf{producer} task writes records in a queue, let us call them samples of a sensor; a \textbf{consumer} task takes them out and processes them; the \textbf{queue} holds copies until the consumer reads them. The logic is not important. It is a good example for memory because the two tasks use memory, the queue is a \textbf{system object} and uses memory too, and it is very easy to generate a \textbf{burst} of records and see how a system with a limited budget reacts. More slots hold more records, but they take more RAM also when they are empty.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-running-example.png}
+    \caption{FreeRTOS needs memory for the work itself (stack, slots) and for the information about that work (the control blocks).}
+\end{figure}
+What exactly takes RAM?
+\begin{itemize}
+    \item \textbf{A task needs a stack and a task control block} (TCB): the small record that the kernel uses to track the task (priority, state, saved stack pointer).
+    \item \textbf{A queue needs its slots and a control block}. When you create a queue you say how many slots it has; every slot has a size, and the storage is \textbf{slots $\times$ item size}. The control block says which slot to read next, how many messages are waiting, who waits on the queue. The same is true for every object of every operating system: part of the memory depends on the object, part is the data structure that manages it.
+\end{itemize}
+Our CPU works with 32-bit words, and the stack is measured in words: \textbf{one stack word is 4 B}. If the logic of the task needs 96 words, the reservation is $96 \times 4 = 384$ B\footnote{In the recording it sounds like ``348 bytes''. The slide has the right value, 384.}. A queue of 8 slots for messages of 12 B needs $8 \times 12 = 96$ B. These numbers are the same when the stack is empty and the queue is empty. Then \textbf{add the control blocks}.
+
+\subsection{How large is a control block?}
+The professor opened the kernel to answer. In \texttt{FreeRTOS/Source/tasks.c} search for \texttt{struct tskTaskControlBlock} (\texttt{TCB\_t}): it is the structure allocated every time we create a task, and to know its size you must go through every field. In \texttt{queue.c} the same role is played by \texttt{struct QueueDefinition} (\texttt{Queue\_t}). Two things make the count harder:
+\begin{itemize}
+    \item \textbf{Pointers.} A pointer takes 4 B, but it points to some other memory, and you must ask whether that memory is already counted. For \texttt{pxStack}, the pointer to the stack, it is easy: we already count the stack in another line.
+    \item \textbf{Lines that may not be compiled.} Many fields are between \texttt{\#if} and \texttt{\#endif}: the preprocessor keeps them only with some options of \texttt{FreeRTOSConfig.h}. So the size of a TCB is \textbf{not fixed}: it depends on your configuration.
+\end{itemize}
+With the configuration of this week the count gives the 72 B that we meet in Unit 3\footnote{The count is not in the slides. It was checked by compiling \texttt{sizeof( StaticTask\_t )} and \texttt{sizeof( StaticQueue\_t )} with the week-12 configuration: 72 B for both.}:
+\begin{center}
+\small
+\begin{tabular}{P{0.4} P{0.38} r}
+    \hline
+    \textbf{Field of \texttt{TCB\_t}} & \textbf{What it is} & \textbf{Bytes} \\
+    \hline
+    \texttt{pxTopOfStack} & saved stack pointer & 4 \\
+    \texttt{xStateListItem}, \texttt{xEventListItem} & two list items of 20 B & 40 \\
+    \texttt{uxPriority} & priority & 4 \\
+    \texttt{pxStack} & pointer to the lowest address of the stack & 4 \\
+    \texttt{pcTaskName[ 10 ]} & name, 10 B plus 2 of padding & 12 \\
+    \texttt{ulNotifiedValue}, \texttt{ucNotifyState} & task notification, 4 $+$ 1 B, plus 3 of padding & 8 \\
+    \hline
+    \textbf{Total} & & \textbf{72} \\
+    \hline
+\end{tabular}
+\end{center}
+With \texttt{configUSE\_MUTEXES} set to 1, for example, two more fields appear, for the priority inheritance: 8 B more for every task. For a real budget, use the sizes of \textbf{your} build; in the exercises they are given.
+
+\subsection{Who supplies the memory?}
+We know that a task needs a stack. Where is it? There are two ways to create a task, and the memory comes from two different places. The first is one we have never used so far:
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+static StackType_t stack[ 96 ];
+static StaticTask_t control;
+TaskHandle_t task =
+    xTaskCreateStatic( worker, "worker", 96, NULL, 1, stack, &control );
+\end{lstlisting}
+With \textbf{static} creation the \textbf{application} supplies the memory: a region for the stack, which in C is simply an array, and a variable of type \texttt{StaticTask\_t} that can hold a task control block. The call begins with the same arguments as the normal one (function, name, size of the stack, argument, priority); the difference is at the end, the two pointers to our memory. These are global variables of the program, so we control them completely, and we count them by checking their size. This is how you build a system that does not use the heap at all.
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+BaseType_t result = xTaskCreate( worker, "worker", 96, NULL, 1, NULL );
+\end{lstlisting}
+The second is the one that we always used, ``without questioning ourselves how this was working''. We give the \emph{size} of the stack, but we never say where it is: with \textbf{dynamic} creation FreeRTOS takes the stack and the control block \textbf{from its heap}. The two calls also report success in different ways: the static one returns the handle of the task, the dynamic one must be checked against \texttt{pdPASS}. The same choice exists for queues and for the other objects.
+
+\paragraph{What changes in the budget?} (A question to the class.) Somebody answered that memory from the heap is accessible to all the tasks. True, but so is a static stack, unless we program the MPU, and it is not the point. The point is \textbf{what you count}:
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-who-supplies.png}
+    \caption{The same task, created in two ways. With static creation the stack and the control block are two more reservations; with dynamic creation they are already inside the heap.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{Static}: count the heap (if the system has one), plus the stack ($96 \times 4 = 384$ B), plus the control block.
+    \item \textbf{Dynamic}: the same bytes are taken from the heap. If you already count the heap as reserved memory, you must \textbf{not} count the stack again. If the creation fails for lack of memory, it is because \textbf{the heap is too small}: the heap may fit the board, but the program allocates too much inside it.
+\end{itemize}
+Counting twice does not break anything: you only believe that the program needs more memory than it does. It becomes a problem when you conclude that your board is not enough, and buy a bigger one only because of a wrong calculation. Note also that \emph{dynamic} says where the memory comes from, not how often: a task created with \texttt{xTaskCreate} may live as long as the system.
+
+\subsection{Building a RAM ledger}
+A \textbf{RAM ledger} is the list of the RAM reserved for each purpose. We should be able to write it for every program. The numbers below are examples, not measurements of our board: 2,048 B, one application task, no queue.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-ledger.png}
+    \caption{The three lines of the budget, and what is left. The 512 B on the left (system) and the 512 B on the right (not reserved) are two different things that happen to have the same size.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{System, 512 B} $=$ 256 B of stack for startup and interrupts $+$ 192 B for the idle task (which runs when no other task is ready) $+$ 64 B of system variables and padding.
+    \item \textbf{Heap, 768 B}.
+    \item \textbf{Application task, 256 B} $= 48 \times 4$ B of stack $+$ 64 B of control block. The local variables are \textbf{not} another line: they use the stack.
+    \item \textbf{Left, 512 B} $= 2{,}048 - 1{,}536$. A buffer requested from the heap uses the 768 B of the heap, not these 512.
+\end{itemize}
+Where do the numbers come from?
+\begin{itemize}
+    \item \textbf{The system.} (A question to the class: you compile FreeRTOS without tasks, where do you read quickly how much memory it needs?) Not really in the linker script: in the \textbf{ELF file}. The global variables are in its \texttt{.data} and \texttt{.bss} sections, and most of the data structures of the kernel are static global variables, so they are already there. Then add the stack of the operating system.
+    \item \textbf{The heap.} In FreeRTOS it is a switch and a number in \texttt{FreeRTOSConfig.h}: in the week-12 file they are \texttt{configSUPPORT\_DYNAMIC\_ALLOCATION} (the switch) and \texttt{configTOTAL\_HEAP\_SIZE} (the number). You open the file and read it; the size is fixed at compile time and never changes\footnote{In class, with the file open: ``here we decided to use 768 bytes''. That is the number of the example in the slide; the week-12 configuration has \texttt{64 * 1024}, that is 65,536 B.}.
+    \item \textbf{The tasks}, the only part that needs some attention. Created \textbf{statically}, their stacks are global variables, so they are \textbf{also in the ELF file}: do not count them twice. Created \textbf{dynamically}, there is nothing to add here: everything comes from the heap.
+\end{itemize}
+In a company that builds many products on FreeRTOS, the first two lines are soon known: at some point there is a standard configuration, measured once, and only the size of the heap changes with the application. The tasks are the part to reason about every time.
+
+\subsection{Exercise: count the reservations}
+``These are the exercises that you can get at the exam.'' The first information you need is always how much memory you have. A board has \textbf{3,072 B} for everything in the list. The 512 B of system cost are given, and do not include the heap, the tasks and the queue:
+\begin{itemize}
+    \item fixed system RAM, \textbf{512 B}, and a separate \textbf{1,024 B heap};
+    \item two static tasks, each with a stack of $96 \times 4$ B and a control block of \textbf{80 B};
+    \item one static queue, with a control block of \textbf{64 B} and $8 \times 12$ B of slots.
+\end{itemize}
+(a) How much RAM is reserved? (b) How much is not? (c) A new buffer of 256 B fits inside the heap: does the total reserved RAM change?
+
+\needspace{5\baselineskip}
+\textbf{Solution.} The text says that the tasks are static, so their memory comes from the board, not from the heap.
+\begin{center}
+\small
+\begin{tabular}{P{0.4} P{0.42}}
+    \hline
+    \textbf{Reservation} & \textbf{RAM} \\
+    \hline
+    Fixed system RAM, without the heap & 512 B \\
+    Heap & 1,024 B \\
+    Two tasks & $2 \times (96 \times 4 + 80) = 928$ B \\
+    Queue & $64 + 8 \times 12 = 160$ B \\
+    \hline
+    \textbf{Total reserved} & \textbf{2,624 B} \\
+    \hline
+\end{tabular}
+\end{center}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-ledger-exercise.png}
+    \caption{The answer, drawn to scale. The 256 B buffer uses part of the heap, which is already counted.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{(a)} 2,624 B. \textbf{(b)} $3{,}072 - 2{,}624 = \mathbf{448}$ \textbf{B}\footnote{In class: ``about 550 bytes remain''. The subtraction gives 448, as in the slide.}. This number is your \textbf{safeguard}: if for any reason the system uses a bit more memory, it comes from here. It is usually not a good idea to push a system to zero bytes left, because then you have no margin.
+    \item \textbf{(c)} No (``yes or no? 50\% chance''). The heap is already counted at its full size, and an allocation inside a region that is already counted is not counted again. More buffers can still fill the heap, and then you have a problem, but not in this total.
+\end{itemize}
+It is not a complex calculation, but it is very important in real life, when you design a system. \textbf{Watch the alignment}: if a number is not a multiple of 4 and the CPU wants data aligned to 4, there is a small gap between two sections, and the gap must be counted too.
+
+\subsection{Why can a heap request fail?}
+Most lines of the ledger are static: you decide them when you write the program. The heap is the one that creates problems: you did everything right, the heap fits the board, and still a request \textbf{while the program runs} can fail. One request needs \textbf{one block}, because the heap uses \textbf{contiguous allocation}, and in week 4 we saw what comes with it: fragmentation. For a request that needs 100 B, including the extra bytes of the allocator:
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-fail-causes.png}
+    \caption{Exhaustion, external fragmentation, corruption: three different causes behind the same failed request.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{Exhaustion}: there is not enough free space at all.
+    \item \textbf{External fragmentation}: in total there is enough, but it is split into holes, and no hole is large enough.
+    \item \textbf{Corruption}: the data structures that manage the heap are damaged, so what they say and the reality do not agree. It is easier than it seems, because those structures are memory like everything else: a bug writes a bit past the end of an array, and changes the size stored in a nearby block.
+\end{itemize}
+\textbf{How to diagnose}, in this order: first check that the list of free blocks is valid; if it is, compare the size of the block you need with \textbf{both} the \textbf{total free space} and the \textbf{largest free block}. If the records are damaged, those numbers may be wrong and prove nothing.
+
+\subsection{Choosing a block: first fit and best fit}
+Now we go inside the heap: ``the thing that is a bit more complex, but also very nice, because some of the theory we studied on memory is actually used here''. We have one big reservation, and for each request we must find a free block. The policies are the ones met with partitions in week 4; FreeRTOS uses these two:
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-first-vs-best.png}
+    \caption{A request that needs a 56 B block. Both free blocks are large enough: the two policies choose different ones.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{First fit}: scan from the lower addresses to the higher ones, and take the \textbf{first} free block that is large enough.
+    \item \textbf{Best fit}: look at the whole list, and take the \textbf{smallest} block that is large enough. In our exercises, if two blocks have the same size, take the one at the lower address.
+\end{itemize}
+
+\subsection{Splitting and joining}
+Two more questions, which are real design choices of the operating system. When you allocate, what happens to the \textbf{leftover} of the block? When you free a block and the one next to it is free too, do you keep \textbf{two} blocks, or make one?
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-split-join.png}
+    \caption{The two operations of an allocator. Splitting happens when allocating; joining (coalescing) when freeing.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{Split when allocating}: use the bytes you need and keep the rest as a new free block. FreeRTOS splits only if the leftover is \textbf{more than 16 B}: 16 bytes are so few that probably nobody would ever use them, so the whole block is given to the request.
+    \item \textbf{Join when freeing}, also called \textbf{coalescing}: two free blocks that are \textbf{next to each other} in memory can become one larger block. It never moves the blocks in use, and it cannot join across them.
+\end{itemize}
+
+\subsection{Five ways FreeRTOS can manage the heap}
+FreeRTOS has five allocators, in five files of \texttt{portable/MemMang/}, \texttt{heap\_1.c} to \texttt{heap\_5.c}. Every project chooses one, and memory is managed in a different way. From the application you always call the same functions.
+\begin{center}
+\footnotesize
+\begin{tabular}{P{0.09} P{0.34} P{0.45}}
+    \hline
+    \textbf{Scheme} & \textbf{How it works} & \textbf{What to remember} \\
+    \hline
+    \texttt{heap\_1} & allocates in sequence, never frees & for objects created once and kept; the most predictable \\
+    \texttt{heap\_2} & best fit, does \textbf{not} join free neighbours & two free blocks that touch still count as two \\
+    \texttt{heap\_3} & calls \texttt{malloc} and \texttt{free} of the C library & the time depends on the library \\
+    \texttt{heap\_4} & first fit, \textbf{joins} free neighbours & two free blocks that touch can serve one larger request \\
+    \texttt{heap\_5} & like \texttt{heap\_4}, on several separate areas of RAM & one block cannot cross the gap between two areas \\
+    \hline
+\end{tabular}
+\end{center}
+\begin{itemize}
+    \item \textbf{\texttt{heap\_1}.} The memory in use can only grow, and what you allocate stays there until you switch the system off. ``It seems stupid, but sometimes it works, and it's very simple.'' (Why can this be an important solution?) Because simple means \textbf{no overhead}, and in a real-time system what counts is to predict the time. Here a new buffer always takes the same time: check that there is enough memory, and give it. With the other schemes the time depends on the list of free blocks at that moment. For the same reason, in \textbf{safety-critical} systems (cars, trains, airplanes) the first thing you do is to disable dynamic memory: only static allocation.
+    \item \textbf{\texttt{heap\_2}.} It has the best block to find, and it never joins. If a 96 B block is split into 56 and 40 and then everything is freed, the two pieces stay separate for ever, and a request for a block of 57 B fails. The complexity is all in the allocation and none in the free, so it works well when the program mostly allocates and rarely gives memory back.
+    \item \textbf{\texttt{heap\_3}.} FreeRTOS does nothing: its functions call the ones of the \textbf{standard C library}, so you need a toolchain that has them for your target. A very efficient and complex memory manager, but you bring all of its complexity into the project.
+    \item \textbf{\texttt{heap\_4}.} The allocation can be fast, if a good block is found soon, and joining keeps the holes large.
+    \item \textbf{\texttt{heap\_5}.} For the allocator it is \texttt{heap\_4}, but the heap does not have to be one contiguous region: you can give it more than one. A single block must stay inside one region.
+\end{itemize}
+From here on we use \textbf{\texttt{heap\_2} and \texttt{heap\_4}}, and \texttt{heap\_5} behaves like \texttt{heap\_4}.
+
+\subsection{Why does the block need more bytes?}
+The bytes that the program asks for are the \textbf{payload}. The block that is really allocated is larger, and you must be able to compute it. In our builds of \texttt{heap\_2} and \texttt{heap\_4}:
+\begin{enumerate}
+    \item add \textbf{8 B} for the \textbf{header}: the allocator must write somewhere that the block is taken, and how large it is;
+    \item divide the \textbf{payload} by 8 and take the remainder; add a \textbf{padding} of $8 - \textit{remainder}$ bytes, to keep everything aligned to 8. If the remainder is \textbf{zero, still add 8 B};
+    \item with the total, choose the block; split it only if \textbf{more than 16 B} are left.
+\end{enumerate}
+\[
+    \textit{block} = \textit{payload} + 8 + \bigl(8 - (\textit{payload} \bmod 8)\bigr)
+\]
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-block-bytes.png}
+    \caption{41 B asked, 56 B allocated. 128 B asked, 144 B allocated: 128 is a multiple of 8, and the padding is 8 B, not 0.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{41 B}: $41 = 5 \times 8 + 1$, remainder 1, padding 7: $41 + 8 + 7 = \mathbf{56}$ \textbf{B}.
+    \item \textbf{128 B}: remainder 0, padding 8: $128 + 8 + 8 = \mathbf{144}$ \textbf{B}\footnote{In class the rule was first said as ``if the remainder is zero, you still add one byte'', and the header as ``one byte'', then corrected to eight. Both are 8 B, as in the example that followed.}.
+\end{itemize}
+Shortcut: for a payload that is a multiple of 8, the block is always \textbf{payload $+$ 16}.
+
+\paragraph{Why 8 bytes also when the remainder is zero?} ``I don't know why, so don't ask me why. But this is how the FreeRTOS allocator is working.'' The reason is in one line of the source, the same in the two files:
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+xAdditionalRequiredSize = xHeapStructSize + portBYTE_ALIGNMENT
+                          - ( xWantedSize & portBYTE_ALIGNMENT_MASK );
+\end{lstlisting}
+With a remainder of 0 the last term is 0, and the whole \texttt{portBYTE\_ALIGNMENT} (8) is added. It is not needed for the alignment: it is only how the line is written in \textbf{V10.5.1}, the version of the course. From V10.6.0 the kernel adds the padding only when it is needed, so there 128 B would take 136\footnote{This paragraph is an addition to the lecture, checked on the source of the course kernel (\texttt{heap\_2.c}, \texttt{heap\_4.c}) and on the FreeRTOS-Kernel repository, tags V10.5.1 and V10.6.0. In the exercises and at the exam use the rule of the course, always at least 1 and at most 8 B of padding.}.
+
+\subsection{Worked example: X, Y and Z}
+Three free blocks of \textbf{96, 64 and 128 B}, in address order, separated by two 32 B blocks in use. We ask for \textbf{41, 73 and 97 B}\footnote{In class the second one was read as ``63 bytes'', and the last block as 120. The slide has 73 B and 112 B, and the traces use those.}, and nothing is freed in between. We do it twice, from the same start. \textbf{First, always, the sizes of the blocks}:
+\begin{center}
+\small
+\begin{tabular}{P{0.12} P{0.11} P{0.35} P{0.27}}
+    \hline
+    \textbf{Request} & \textbf{Payload} & \textbf{Padding: $8 - $ remainder} & \textbf{Block} \\
+    \hline
+    X & 41 B & $41 = 5 \times 8 + 1$, so $8 - 1 = 7$ B & $41 + 8 + 7 = \mathbf{56}$ B \\
+    Y & 73 B & $73 = 9 \times 8 + 1$, so $8 - 1 = 7$ B & $73 + 8 + 7 = \mathbf{88}$ B \\
+    Z & 97 B & $97 = 12 \times 8 + 1$, so $8 - 1 = 7$ B & $97 + 8 + 7 = \mathbf{112}$ B \\
+    \hline
+\end{tabular}
+\end{center}
+Then follow the two policies, writing the list of the free blocks after each request:
+\begin{center}
+\small
+\begin{tabular}{P{0.1} P{0.4} P{0.38}}
+    \hline
+    \textbf{Block} & \textbf{First fit: choice $\to$ free blocks} & \textbf{Best fit: choice $\to$ free blocks} \\
+    \hline
+    X, 56 B & split 96 (40 left) $\to$ 40, 64, 128 & all 64 (8 left) $\to$ 96, 128 \\
+    Y, 88 B & split 128 (40 left) $\to$ 40, 64, 40 & all 96 (8 left) $\to$ 128 \\
+    Z, 112 B & \textbf{fails} $\to$ 40, 64, 40 & all 128 (16 left) $\to$ none \\
+    \hline
+\end{tabular}
+\end{center}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-fit-trace.png}
+    \caption{The two runs. The numbers in the green blocks are the full size given to the request: with best fit, X gets 64 B although it needs 56.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{First fit.} X goes in the first block, and $96 - 56 = 40 > 16$, so the block is split. Y does not fit in 40 or 64, it goes in 128. For Z there are $40 + 64 + 40 = 144$ B free, more than 112, but the largest block is 64: \textbf{fragmentation}.
+    \item \textbf{Best fit.} For X the smallest good block is 64: 8 B are left, too few to split, so X takes all of it. The same for Y with 96. Z finds the 128 intact, and the 16 B left are still \textbf{not} split (the rule is \emph{more than} 16).
+\end{itemize}
+Two lessons: \textbf{changing the allocator changes the behaviour of your program}, in one case it fails and in the other it does not; and when the leftover is very small, FreeRTOS uses some extra memory instead of making a small block.
+
+\paragraph{Is best fit always better?} No: this result belongs to \textbf{this} sequence of requests. Take holes of 144 and 104 B, and blocks of 80, 56 and 104 B. First fit splits 144 (64 left), gives those 64 to the second request (8 left, no split), and has 104 ready for the third: all served. Best fit puts 80 in 104 (24 left), 56 in 144 (88 left), and when the 104 arrive it has only 24 and 88: it fails.
+
+\subsection{Can FreeRTOS join two free blocks?}
+In the previous example nothing was ever freed. This one, which becomes the first program of Unit 2, is only about joining. The same steps with \texttt{heap\_2} and with \texttt{heap\_4}:
+\begin{enumerate}
+    \item allocate \textbf{A, B and C} in order, 128, 256 and 64 B. All multiples of 8, so $+16$: blocks of \textbf{144, 272 and 80 B};
+    \item allocate \textbf{everything that is left} (the \textbf{tail}), so that the whole heap is in use. If the tail stayed free, both allocators could use it for the last request, and we would see nothing;
+    \item \textbf{free A and B}. They touch, and they are now the only free space;
+    \item ask for \textbf{352 B}, that is one block of $352 + 16 = \mathbf{368}$ \textbf{B}.
+\end{enumerate}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-heap-test-layout.png}
+    \caption{The heap when everything is allocated. A and B will be freed; C and the tail stay.}
+\end{figure}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-fragmentation.png}
+    \caption{416 B are free in both heaps. Only \texttt{heap\_4} has them in one block.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{\texttt{heap\_2}} keeps A and B separate: the largest block is 272 B, and the request \textbf{fails}.
+    \item \textbf{\texttt{heap\_4}} joins them: a 416 B block serves the request, and $416 - 368 = 48$ B stay free.
+\end{itemize}
+The difference is the \textbf{joining}, not first fit against best fit: here there is never a choice between two blocks that both fit. FreeRTOS joins only neighbours: every time you free a block, it checks whether the one \textbf{before} and the one \textbf{after} are free. With this layout you could join A with B, B with C, C with the tail; if you free A and C, there is nothing to join\footnote{Checked by adding a \texttt{vPortFree( c )} before \texttt{vPortFree( b )} in the \texttt{heap\_4} build: after freeing A and C the report says \texttt{free=224, largest=144, blocks=2}; freeing B then plugs the hole, and all three become one block: \texttt{free=496, largest=496, blocks=1}.}.
+
+\subsection{Exercise: trace both policies}
+``The typical exercise is: you get a memory layout, and you need to allocate different blocks depending on the layout and on the strategy.'' Start from two free blocks, \textbf{112 B} at the lower address and \textbf{72 B} at the higher one, with a block in use between them. Ask for \textbf{49 B}, then \textbf{89 B}, with first fit and with best fit. If a request fails, give the total free space, the largest free block, and the reason.
+
+\needspace{5\baselineskip}
+\textbf{Solution.} Sizes: $49 = 6 \times 8 + 1$ and $89 = 11 \times 8 + 1$, padding 7 for both: blocks of $49 + 8 + 7 = \mathbf{64}$ and $89 + 8 + 7 = \mathbf{104}$ B.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-ex-fit.png}
+    \caption{The two runs of the exercise.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{First fit}: 112 is the first block that holds 64; $48 > 16$ are left, split. For the second request $48 + 72 = \mathbf{120}$ B are free, but the largest block is $\mathbf{72} < 104$: \textbf{fragmentation}.
+    \item \textbf{Best fit}: 72 is the smallest that holds 64; $8 \leq 16$ are left, use all of it. The second takes all 112, for the same reason ($112 - 104 = 8$). No free block remains.
+\end{itemize}
+
+\subsection{Exercise: diagnose the failure}
+Three separate programs ask for memory, and all get a failure. Each request needs \textbf{one free block of at least 104 B}. (A) Two free blocks of 48 and 40 B, next to each other. (B) Two free blocks of 64 B, with a block in use between them. (C) The list says that there is a free block of 128 B, but its address is outside the heap. For each one: exhaustion, fragmentation or corruption, and why?
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u1-ex-diagnose.png}
+    \caption{Check the list first, then the total, then the largest block.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{A, exhaustion.} $48 + 40 = 88 < 104$: even joined, they are not enough.
+    \item \textbf{B, fragmentation.} $64 + 64 = 128$ B would be enough, but the largest is 64. Joining cannot help: the block in use keeps them apart.
+    \item \textbf{C, corruption.} A real block of 128 B would do, but the address is wrong, so the list is damaged: we cannot trust the size either, nor say from this list whether any block fits.
+\end{itemize}
+
+\subsection{More exercises, from the self-assessment}
+The self-assessment of the week has the same types of exercise with other numbers. Do them on paper before reading the solution.
+
+\needspace{4\baselineskip}
+\paragraph{1. The ledger.} A board has 4,096 B. It reserves 640 B for the system, padding included, a separate heap of 1,024 B, and the storage of two static tasks (stacks of 96 and 128 words, control blocks of 80 B) and of one static queue (control block of 64 B, six slots of 24 B). How much is reserved, how much is not? The queue is empty, and a request for 256 B succeeds inside the heap: what changes?
+
+\textbf{Solution.} Tasks: $384 + 512 + 80 + 80 = 1{,}056$ B. Queue: $64 + 6 \times 24 = 208$ B. Reserved: $640 + 1{,}024 + 1{,}056 + 208 = \mathbf{2{,}928}$ \textbf{B}; not reserved: $\mathbf{1{,}168}$ \textbf{B}. Nothing changes: an empty queue reserves all its slots, and the buffer is inside the heap, already counted.
+
+\needspace{4\baselineskip}
+\paragraph{2. The two policies.} Free blocks of 112, 80 and 160 B, separated by blocks in use; requests of 56, 89 and 129 B, no free.
+
+\textbf{Solution.} 56 is a multiple of 8, so $56 + 16 = \mathbf{72}$; $89 + 8 + 7 = \mathbf{104}$; $129 + 8 + 7 = \mathbf{144}$.
+\begin{center}
+\small
+\begin{tabular}{P{0.1} P{0.4} P{0.38}}
+    \hline
+    \textbf{Block} & \textbf{First fit $\to$ free blocks} & \textbf{Best fit $\to$ free blocks} \\
+    \hline
+    72 B & split 112 (40 left) $\to$ 40, 80, 160 & all 80 (8 left) $\to$ 112, 160 \\
+    104 B & split 160 (56 left) $\to$ 40, 80, 56 & all 112 (8 left) $\to$ 160 \\
+    144 B & \textbf{fails} $\to$ 40, 80, 56 & all 160 (16 left) $\to$ none \\
+    \hline
+\end{tabular}
+\end{center}
+First fit fails for fragmentation: 176 B free, largest 80. \textbf{Check} of a trace: bytes allocated $+$ bytes free must give the initial total, here $72 + 104 + 176 = 352 = 112 + 80 + 160$.
+
+\needspace{4\baselineskip}
+\paragraph{3. The diagnosis.} Three requests that need 120 B. (a) Free blocks of 48 and 64 B. (b) Two blocks of 72 B separated by one in use. (c) A block of 160 B whose address is outside the heap. Does the failure hook (Unit 2) tell you the cause?
+
+\textbf{Solution.} (a) Exhaustion: 112 in total, less than 120 even if joined. (b) Fragmentation: 144 in total, largest 72; coalescing cannot cross the block in use. (c) Corruption. The hook says that a request failed, \textbf{not why}.
+
+\section{Unit 1: summary}
+\begin{itemize}
+    \item \textbf{A reservation counts at its full size}, used or not. To check that the program fits, add the reservations; to check the size of one of them, measure its use.
+    \item \textbf{Count each reservation once.} Static task: stack ($\text{words} \times 4$) $+$ control block, outside the heap. Dynamic task: already inside the heap. Queue: slots $\times$ item size $+$ control block.
+    \item \textbf{Stack and heap:} a local variable lives as long as its function, a block of the heap from the allocation to the free. The size of a stack is the deepest chain of calls.
+    \item \textbf{The block is larger than the request:} payload $+\,8 + (8 - \text{payload} \bmod 8)$; split only if more than 16 B are left.
+    \item \textbf{First fit} takes the first good block, \textbf{best fit} the smallest; \texttt{heap\_2} is best fit without joining, \texttt{heap\_4} is first fit with joining.
+    \item \textbf{Diagnosis:} valid list? Then total $<$ block: exhaustion; total enough but largest $<$ block: fragmentation; damaged records: corruption, and the numbers prove nothing.
+\end{itemize}
+
+
+\section{Unit 2 - Diagnose memory failures}
+Now we write some code, to see how the counting and the limits apply on the board. The code of the week is in \texttt{freertos-labs/week-12/}: \texttt{base/} has the build files, the setup of the board and the functions that print, and we complete three small programs in \texttt{apps/}; \texttt{solution/} has them complete, with the expected output. The kernel is never changed.
+\begin{center}
+\small
+\begin{tabular}{P{0.25} P{0.3} P{0.33}}
+    \hline
+    \textbf{File in \texttt{base/}} & \textbf{What we add} & \textbf{What it shows} \\
+    \hline
+    \texttt{apps/heap.c} (Unit 2) & requests for memory, and calls that free it & one allocator can serve a request that another cannot \\
+    \texttt{apps/stack.c} (Unit 2) & a measurement of the stack, and a test that uses too much of it & how to estimate the spare space, and what an overflow check can miss \\
+    \texttt{apps/budget.c} (Unit 3) & two tasks, a queue, a send that does not wait & how to supply the memory of tasks and queues, and what to do when a queue is full \\
+    \hline
+\end{tabular}
+\end{center}
+
+\subsection{heap.c: what is already in the base}
+A very simple application: \texttt{main} creates one task, \texttt{heap\_task}, and starts the scheduler. The task is created with \texttt{xTaskCreate}, not with the static version: so the program \textbf{uses the heap}, and the configuration must select one of the allocators. The task is empty: there is only a call to \texttt{report\_heap}, a function already written that prints the state of the heap:
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+static void report_heap( const char * step )
+{
+    unsigned long free_bytes = ( unsigned long ) xPortGetFreeHeapSize();
+
+#if HEAP_SCHEME == 4
+    /* heap_2 has no vPortGetHeapStats implementation. */
+    HeapStats_t stats;
+    vPortGetHeapStats( &stats );
+    console_print( "%s: free=%lu bytes, largest=%lu bytes, blocks=%lu\n",
+                   step, free_bytes,
+                   ( unsigned long ) stats.xSizeOfLargestFreeBlockInBytes,
+                   ( unsigned long ) stats.xNumberOfFreeBlocks );
+#else
+    console_print( "%s: free=%lu bytes\n", step, free_bytes );
+#endif
+}
+\end{lstlisting}
+\begin{itemize}
+    \item \texttt{free} is the \textbf{total} of the free bytes, from \texttt{xPortGetFreeHeapSize()}. With \texttt{heap\_2} this is basically all you can print.
+    \item \texttt{largest} is the size of the biggest free block, \texttt{blocks} is how many free blocks there are. They come from \texttt{vPortGetHeapStats()}, which exists in \texttt{heap\_4}: it is interesting there, because that allocator splits \emph{and joins}.
+\end{itemize}
+The plan of the program: every time we allocate or free something, we call \texttt{report\_heap} and look at how the numbers change.
+
+\subsection{Try it: allocate A, and check the number}
+In FreeRTOS you do not use the \texttt{malloc} of the C library, but \texttt{pvPortMalloc}. It takes the number of bytes and returns the address of the memory. In \texttt{heap\_task}, after \texttt{report\_heap( "Start" );}:
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+void * a = pvPortMalloc( 128 );
+report_heap( "Allocate A (128)" );
+\end{lstlisting}
+\begin{lstlisting}[language=bash]
+make HEAP=2 run      # then again with HEAP=4; quit QEMU with Ctrl-A, X
+\end{lstlisting}
+The \texttt{Makefile} compiles \texttt{heap\_2.c} or \texttt{heap\_4.c}, and the code of the application stays the same. The free bytes go from \textbf{62,248} to \textbf{62,104}\footnote{In class the second number was read as ``62,108''. The output says 62,104, and only this one agrees with the rule: $62{,}248 - 144 = 62{,}104$.}. ``Why am I printing this? Because I want you to do an exercise when you study'': recompute every number with the rule of Unit 1. Here $128 + 8 + 8 = 144$, and $62{,}248 - 144 = 62{,}104$.
+
+With \texttt{HEAP=4} the bytes are the same, and there is more information: at the start there is \textbf{one block} of 62,248 B, that is the entire heap, and after the allocation there is still one block, only smaller.
+
+\paragraph{Is A really the first allocation?} Not exactly: when we created the task, FreeRTOS took its stack and its control block from the heap, and when the scheduler started it did the same for the idle task. That is why the start is 62,248 B and not the 65,536 B of \texttt{configTOTAL\_HEAP\_SIZE}. But nothing was ever freed, so we are sure that what is left is one entire block.\footnote{The number can be rebuilt (an addition to the lecture). Stack of \texttt{heap\_task}: $512 \times 4 = 2{,}048$ B, block of 2,064. Stack of the idle task: $256 \times 4 = 1{,}024$ B, block of 1,040. Two control blocks of 72 B, blocks of 88. In total 3,280 B, and the allocator loses 8 B more for itself: $65{,}536 - 3{,}280 - 8 = 62{,}248$.}
+
+\subsection{Try it: add B, then C}
+The same two lines for each request: allocate, then report.
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+void * b = pvPortMalloc( 256 );
+report_heap( "Allocate B (256)" );
+void * c = pvPortMalloc( 64 );
+report_heap( "Allocate C (64)" );
+( void ) c;
+\end{lstlisting}
+All the sizes are multiples of 8, so the padding is always the same 8 B: blocks of $256 + 16 = 272$ and $64 + 16 = 80$ B. The two allocators still behave in the same way: the memory started free, and the blocks are taken one after the other. The number of free blocks stays 1.
+
+\subsection{Try it: take the last free block (the tail)}
+Before we start to free something, we want a heap that is \textbf{completely in use}. How do we choose the size of the last request?
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+size_t tail_bytes = xPortGetFreeHeapSize() - 16;
+console_print( "Request tail (%lu bytes)\n", ( unsigned long ) tail_bytes );
+void * tail = pvPortMalloc( tail_bytes );
+report_heap( "Reserve tail" );
+( void ) tail;
+\end{lstlisting}
+\begin{itemize}
+    \item The heap started as a multiple of 8 and we always took multiples of 8, so what is left is a multiple of 8, and the padding of the last request will be 8 B: together with the header, 16 B more than what we ask.
+    \item So we ask for the free bytes \textbf{minus 16}: $61{,}752 - 16 = 61{,}736$. The allocator adds the 16 back, and takes exactly the whole block.
+    \item ``This is very important'': \texttt{xPortGetFreeHeapSize()} gives exactly the bytes that are free. It does \textbf{not} take into account that every allocation needs extra memory. If you ask for precisely that number, the request fails.
+\end{itemize}
+The report says \texttt{free=0 bytes}, and with \texttt{heap\_4} also \texttt{blocks=0}: the calculation was right.
+
+\paragraph{What does \texttt{( void ) tail;} do?} This is C, not FreeRTOS, but it is better to recall it. It does \textbf{not} give the memory back: if you want to release a block, you must call the free function. The line only tells the compiler that we know we are not using the pointer any more, so it does not print a warning\footnote{In class: ``basically I'm trashing the pointer'' and ``this is just changing the value of a pointer''. In fact the cast does not change the value either: it generates no code. The point of the sentence, that the memory is not released, is right.}.
+
+\subsection{Try it: give back A and B}
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+vPortFree( a );
+report_heap( "Free A" );
+vPortFree( b );
+report_heap( "Free B" );
+\end{lstlisting}
+\texttt{vPortFree} takes only a pointer, the address that \texttt{pvPortMalloc} returned. How does it know how many bytes to free? This is the reason for the 8 B of \textbf{header}: the allocator goes back 8 B from the address, and reads there the size of the block.
+\begin{itemize}
+    \item \textbf{Free A}: 144 B are back, $128 + 16$. Correct.
+    \item \textbf{Free B}: the report says \textbf{416}. In class this looked wrong for a moment, because B was a block of 272 B. But the number is the \textbf{total} that is free, not the size of the last block: $144 + 272 = 416$. Always ask yourself which of the two you are reading.
+    \item With \texttt{heap\_4} there is more: after freeing A, one free block of 144 B; after freeing B, \textbf{still one block}, of 416 B. A and B are consecutive in memory, and the allocator joined them.
+\end{itemize}
+
+\subsection{Try it: the request that tests both heaps}
+Now a request that does not fit in either of the two blocks, but fits in the sum: 352 B, that is a block of 368.
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+console_print( "Request 352 bytes\n" );
+void * result = pvPortMalloc( 352 );
+report_heap( "Allocate 352 (success)" );
+( void ) result;
+\end{lstlisting}
+We print \textbf{before} asking, so we see which request failed even if the program stops inside the call.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u2-heap-steps.png}
+    \caption{The whole program: the heap after each report, with the two numbers to check by hand.}
+\end{figure}
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+$ make HEAP=2 run
+FreeRTOS heap_2
+Start: free=62248 bytes
+Allocate A (128): free=62104 bytes
+Allocate B (256): free=61832 bytes
+Allocate C (64): free=61752 bytes
+Request tail (61736 bytes)
+Reserve tail: free=0 bytes
+Free A: free=144 bytes
+Free B: free=416 bytes
+Request 352 bytes
+MALLOC FAILED: FreeRTOS allocation failed
+\end{lstlisting}
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+$ make HEAP=4 run
+FreeRTOS heap_4
+Start: free=62248 bytes, largest=62248 bytes, blocks=1
+Allocate A (128): free=62104 bytes, largest=62104 bytes, blocks=1
+Allocate B (256): free=61832 bytes, largest=61832 bytes, blocks=1
+Allocate C (64): free=61752 bytes, largest=61752 bytes, blocks=1
+Request tail (61736 bytes)
+Reserve tail: free=0 bytes, largest=0 bytes, blocks=0
+Free A: free=144 bytes, largest=144 bytes, blocks=1
+Free B: free=416 bytes, largest=416 bytes, blocks=1
+Request 352 bytes
+Allocate 352 (success): free=48 bytes, largest=48 bytes, blocks=1
+\end{lstlisting}
+\begin{itemize}
+    \item \textbf{\texttt{heap\_2}}: 416 B are free, but in two blocks, 144 and 272. Neither holds 368: the request fails. Note that the report of \texttt{heap\_2} does not say it: \emph{we} know the two sizes, because we know what we freed.
+    \item \textbf{\texttt{heap\_4}}: one block of 416 B; it is split, and $416 - 368 = 48$ B stay free ($48 > 16$).
+\end{itemize}
+Exactly the same program: \textbf{changing the allocation strategy changes the way your system works}. The cause of the failure is \textbf{fragmentation}, not exhaustion.
+
+\subsection{Where does MALLOC FAILED come from? The hooks}
+We never printed that message in \texttt{heap.c}. FreeRTOS is well designed, and in \texttt{FreeRTOSConfig.h} there are two switches that make it \textbf{monitor} the use of the heap and of the stacks:
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+#define configUSE_MALLOC_FAILED_HOOK        1
+#define configCHECK_FOR_STACK_OVERFLOW      2
+\end{lstlisting}
+For the heap it is very simple, because the allocator already has its list of blocks:
+\begin{itemize}
+    \item the check itself is \textbf{always active}: if there is no block for the request, \texttt{pvPortMalloc} returns \textbf{\texttt{NULL}}, whatever the configuration says;
+    \item with the switch at 1, FreeRTOS \textbf{also} calls a \textbf{hook function}. Its name is fixed, \texttt{vApplicationMallocFailedHook}, and it is \textbf{not} defined by FreeRTOS: you must write it. In our code it is in \texttt{bsp/hooks.c}, it prints the message and stops the program.
+\end{itemize}
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+void vApplicationMallocFailedHook( void )
+{
+    taskDISABLE_INTERRUPTS();
+    put_string( "MALLOC FAILED: FreeRTOS allocation failed\n" );
+    halt();
+}
+\end{lstlisting}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u2-hooks.png}
+    \caption{FreeRTOS is full of hooks, and they all work in this way: a switch in the configuration, a fixed name, a function that you write.}
+\end{figure}
+
+\paragraph{Why is this function so important?} Here it only prints. In a real system it is the \textbf{entry point of the error}: you designed everything perfectly, then there is a burst of operations and the memory is over. If the program controls a car, this function is where you put the car in a safe situation: disable the automatic driving, start the alarms, tell the driver to put the hands on the wheel. On an airplane, hand the control back to the pilot. In bare-metal code you must do it all by hand. An operating system usually does one of two things:
+\begin{itemize}
+    \item a \textbf{fixed reaction}: in Linux, when you do something wrong with memory, there is an exception, you get \emph{segmentation fault}, and the program is stopped;
+    \item \textbf{no default action}, and this is FreeRTOS: it returns \texttt{NULL}, and if you enabled the hook you are free to write the code that \textbf{your} application needs.
+\end{itemize}
+Two limits, from the notes of the week. The hook is a \textbf{notification, not a diagnosis}: it does not say if it was exhaustion or fragmentation. And if your hook returns, \texttt{pvPortMalloc} returns \texttt{NULL} to the task: check it \textbf{before} using the buffer. If the request was optional, skip that work; if the object is necessary, go to a safe state.
+
+\subsection{stack.c: what we want to know}
+We are done with the heap: from here on it was the lecture of 10 December. The stack is a bit more complex, and ``not perfect''. The size of the stack of a task is chosen by us, so we know exactly how much is reserved; the use grows and shrinks by itself, with the calls and the local variables. Three goals: \textbf{measure} the stack, use the measure to \textbf{choose its size}, and understand how FreeRTOS can \textbf{monitor an overflow}.
+
+On the Cortex-M3 the stack grows from the \textbf{higher addresses to the lower ones}. If you look at the stack at the end of the execution, there is a part that has been used and, most of the time, a part that was never touched, because we over-design a little. That part is a safeguard. But if it is too large, we are just wasting memory: so we must learn to measure it.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u2-headroom.png}
+    \caption{The stack of a task. When the task is created, FreeRTOS fills all of it with a known value: what still has that value was never used.}
+\end{figure}
+
+\subsection{How the program uses the stack}
+\texttt{main} creates one task, called \texttt{depth}, which runs the function \texttt{worker} on a stack of \textbf{512 words} (2,048 B; in the overflow build, 128). \texttt{worker} calls \texttt{work}, a recursive function:
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+static __attribute__( ( noinline ) ) unsigned work( unsigned depth )
+{
+    volatile uint32_t frame[ 12 ];
+    for( unsigned i = 0; i < 12; i++ )
+    {
+        frame[ i ] = depth + i;
+    }
+
+    if( depth == 0 )
+    {
+        /* Yield at maximum depth so the saved context is included. */
+        vTaskDelay( 1 );
+        return ( unsigned ) frame[ 0 ];
+    }
+
+    unsigned child = work( depth - 1 );
+    return child + ( unsigned ) frame[ depth % 12 ];
+}
+\end{lstlisting}
+``A very stupid function'': we do not care about what it computes. What matters:
+\begin{itemize}
+    \item every call has a local array of 12 words, $12 \times 4 = \mathbf{48}$ \textbf{B}, plus what is needed to manage a call: the return address, the saved registers, the other variables;
+    \item the argument says how many more \textbf{nested calls} there will be: \texttt{work( 8 )} calls \texttt{work( 7 )}, and so on down to \texttt{work( 0 )}. So \texttt{work( }$d$\texttt{ )} has $d + 1$ activations on the stack at the same time. By changing one number we use more or less stack;
+    \item at the deepest point, \texttt{work( 0 )} calls \texttt{vTaskDelay( 1 )}: the task \textbf{leaves the CPU} while its stack is as deep as possible. It is there on purpose, and we need it later;
+    \item \texttt{volatile} and \texttt{noinline} only stop the compiler from removing the array or the call.
+\end{itemize}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u2-nested-work.png}
+    \caption{When \texttt{work(0)} runs, \texttt{work(2)} and \texttt{work(1)} have not returned: their arrays are still on the stack.}
+\end{figure}
+
+\subsection{Try it: record the headroom after each call}
+\texttt{worker} is a loop that calls \texttt{work} with depths 1, 4 and 8:
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+unsigned marks[ 3 ];
+static const unsigned depths[] = { 1, 4, 8 };
+
+for( unsigned i = 0; i < 3; i++ )
+{
+    ( void ) work( depths[ i ] );
+    marks[ i ] = 0; /* Add the measurement in class. */
+}
+for( unsigned i = 0; i < 3; i++ )
+{
+    printf( "depth=%u: headroom=%u words (%u B); observed use=%u words\n",
+            depths[ i ], marks[ i ],
+            marks[ i ] * ( unsigned ) sizeof( StackType_t ),
+            STACK_WORDS - marks[ i ] );
+}
+\end{lstlisting}
+We want the \textbf{headroom}: the space left over in the stack. In place of the 0 goes the FreeRTOS function that measures it:
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+marks[ i ] = ( unsigned ) uxTaskGetStackHighWaterMark( NULL );
+\end{lstlisting}
+\begin{itemize}
+    \item \texttt{NULL} means \textbf{the task that is running this line}. With the handle of another task you measure that one.
+    \item The result is in \textbf{words}, not bytes: multiply by 4.
+    \item Why two loops? Measuring can disturb what you measure: \texttt{printf} uses the stack too. So first we take the three readings and save them, and only then we print.
+\end{itemize}
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+$ make APP=stack run
+stack: reserved 512 words (2048 B)
+depth=1: headroom=443 words (1772 B); observed use=69 words
+depth=4: headroom=389 words (1556 B); observed use=123 words
+depth=8: headroom=317 words (1268 B); observed use=195 words
+\end{lstlisting}
+\paragraph{Check the numbers.} From depth 1 to 4 there are three more calls and $123 - 69 = 54$ words; from 4 to 8, four more calls and $195 - 123 = 72$. So each call costs \textbf{18 words, 72 B}: the 48 of the array, plus 24 for all the rest\footnote{This subtraction is an addition to the lecture. The value 18 depends on the compiler and on its options: with another toolchain, or with optimization, it can change.}.
+
+\subsection{What is strange in this output?}
+``Either you think that your professor is stupid, or that your professor is not telling everything.'' Where do we record the use of the stack? In \texttt{worker}, \textbf{outside} \texttt{work}. When \texttt{work} has returned, all the space that it used is free again, whatever the depth was. So the expectation, if you paid attention, is \textbf{always the same number}. Why do the three numbers change?
+
+Because the function does \textbf{not} look at the stack pointer. It works like this:
+\begin{enumerate}
+    \item when a task is created, FreeRTOS \textbf{fills its whole stack with a predefined value}, \texttt{0xa5} in every byte;
+    \item while the task runs, it overwrites that value. When a function returns, the stack pointer goes back, but \textbf{nobody writes the old value again};
+    \item \texttt{uxTaskGetStackHighWaterMark} starts from the \textbf{end} of the stack, the lowest address, and counts how many words still hold the predefined value. It stops at the first one that has changed.
+\end{enumerate}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u2-watermark.png}
+    \caption{The three readings. The pointer is always in the same place; the mark is where the deepest call arrived.}
+\end{figure}
+So the number is not how much stack is free \emph{now}: it is the \textbf{smallest free space so far}, since the task was created. After the first call 69 words are changed, then the pointer goes back; the second call goes a bit lower and changes others; the third even more. The comparison of the professor is the front fork of a mountain bike: there is a small elastic strap on it, you put it at zero, every bump pushes it higher, and when the fork comes back the strap \textbf{stays} there. That is why it is called \textbf{high-water mark}, like the line that the water leaves on a wall.
+
+A small mark is a \emph{bad} sign: it means that the task went close to the end of its stack.
+
+\subsection{From the measure to the size of the stack}
+You know the size of the stack; you know the headroom; the difference is the stack that you really used. The method:
+\begin{enumerate}
+    \item put some measurement points in the program, where you think that it uses a lot of memory, and run it;
+    \item take the \textbf{smallest} headroom of all, here 317: it corresponds to the largest use;
+    \item subtract: $512 - 317 = \mathbf{195}$ \textbf{words}, $195 \times 4 = 780$ B. Is it fine, or are we wasting too much memory?
+    \item \textbf{add a margin.} With 195 words there would be nothing to spare. With 25\% more, $195 \times 1.25 = 243.75$, at least \textbf{244}; let us try the round number \textbf{256}. There is no perfect rule: the 25\% is an example, not a rule of FreeRTOS;
+    \item \textbf{build and measure again.} We expect $256 - 195 = 61$ words of headroom.
+\end{enumerate}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u2-sizing.png}
+    \caption{Half of the stack is enough for this workload, with some margin.}
+\end{figure}
+In class we changed \texttt{STACK\_WORDS} from 512 to 256, and everything still works; the headroom goes down\footnote{In the recording the new size sounds like ``156''. The slides, and the value typed, are 256. Repeating the run: headroom 187, 133 and 61 words, so the use is again 69, 123 and 195.}.
+
+The result is valid \textbf{for the calls that we tested}. A path that never ran in the test, an error message with a \texttt{printf}, a deeper recursion, can need more. And another compiler, or another level of optimization, can change the size of every call: so measure again when something changes.
+
+\subsection{When does FreeRTOS check the stack?}
+Now the second problem: not ``how much is left'', but ``is the task out of its stack?''. With the heap it was easy: the check is made \textbf{at every allocation}. The stack is managed by the CPU, and nobody calls FreeRTOS when a function starts. So the check is made \textbf{only when the task leaves the CPU}, at the context switch. Then this can happen:
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u2-check-timeline.png}
+    \caption{The overflow is over when FreeRTOS looks. Only the traces of it are still there.}
+\end{figure}
+\begin{enumerate}
+    \item the stack pointer is inside the stack, with some margin;
+    \item a deep call needs a lot of space: the pointer goes past the end, and the task writes on \textbf{memory that is not its own}. Your program can crash here, but FreeRTOS does not notice anything;
+    \item the call returns, the pointer is back inside, then comes the context switch, and FreeRTOS checks. If it looks at the pointer, the pointer is perfectly valid.
+\end{enumerate}
+``The fact that you don't get any error in FreeRTOS doesn't mean that your application is safe.''
+
+\subsection{The two methods}
+\texttt{configCHECK\_FOR\_STACK\_OVERFLOW} is not only on or off: it has \textbf{three values}.
+\begin{center}
+\small
+\begin{tabular}{P{0.09} P{0.4} P{0.4}}
+    \hline
+    \textbf{Value} & \textbf{What is checked at the switch} & \textbf{What it can miss} \\
+    \hline
+    0 & nothing & everything \\
+    1 & the \textbf{stack pointer} of the task that leaves: is it still inside the area that we gave at the creation? & a call that went out and already came back \\
+    2 & the \textbf{content}: do the last 16 B of the stack still have the predefined value? & a write that jumps over those 16 B; and it takes a bit more time \\
+    \hline
+\end{tabular}
+\end{center}
+Method 2 is the one used in our code. It is more precise, because it finds the traces of a call that has already returned; but \textbf{none of them is perfect}. Neither looks at what is outside the stack, and neither prevents anything: when the check runs, the damage is already done.
+
+\paragraph{Does 2 check the pointer too?} In class: ``if you use two, it is \emph{also} checking the pattern'', and the comment in our \texttt{FreeRTOSConfig.h} says ``use both stack overflow checks''. The code of the kernel says something else, and so do the notes of the week. In \texttt{include/stack\_macros.h}, for a stack that grows downwards like ours, level 1 compares \texttt{pxTopOfStack} (the saved pointer) with \texttt{pxStack} (the end of the stack), and level 2 compares \textbf{only} the last four words with \texttt{0xa5a5a5a5}. On this port 2 selects the pattern check, not both.
+
+\paragraph{Not the same thing as the high-water mark.} They use the same pattern, but the overflow check looks at 4 words, at every context switch; \texttt{uxTaskGetStackHighWaterMark} counts \textbf{all} the untouched words, and only when you call it.
+
+\subsection{Try it: make the test exceed its stack}
+The program has a second build, only for QEMU, in which the stack is of \textbf{128 words} (512 B). In \texttt{worker}, under \texttt{\#ifdef DEMO\_OVERFLOW}, we put a very deep call:
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+( void ) work( 12 );
+puts( "unexpected: overflow hook did not run" );
+\end{lstlisting}
+If the check works, the program must \textbf{never} arrive at the second line. And why does the check run at all? Because \texttt{work( 0 )} calls \texttt{vTaskDelay( 1 )}: the task goes to sleep, there is a context switch, and FreeRTOS looks at the stack exactly at the deepest point.
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+$ make APP=stack DEMO=overflow run
+stack: reserved 128 words (512 B)
+STACK OVERFLOW in task depth
+\end{lstlisting}
+\begin{itemize}
+    \item \texttt{depth} is the \textbf{name of the task}, not the depth of the calls. The message comes from the other hook of \texttt{bsp/hooks.c}, \texttt{vApplicationStackOverflowHook( task, name )}: same mechanism as before, a switch and a function with a fixed name.
+    \item \textbf{How far did it go?} With the numbers of before, \texttt{work( }$d$\texttt{ )} uses about $51 + 18\,d$ words (69 for $d = 1$), so for $d = 12$ it needs $51 + 216 = 267$ words: 139 more than the 128 that it has\footnote{An estimate from the previous measurements, not a number printed by the program.}.
+    \item \textbf{Then what did it overwrite?} In a normal program, the variables that happen to be below the stack. Here the author put \texttt{spare[ 512 ]}, an unused array, right below the stack, so that the damage falls there and the hook can still print. It makes the demo visible; it is \textbf{not a protection}, and you do not have it in a real program.
+\end{itemize}
+Would a bigger FreeRTOS heap solve the problem? No: this stack is a static array, the heap has nothing to do with it. You must reduce the use, or enlarge \emph{that} stack.
+
+\subsection{Why all this matters}
+Several times, when you get \textbf{strange crashes} in an application, the reason is in the memory, heap or stack. If the monitoring is enabled, it is easier to understand. But the crash is not the worst case: if the application crashes, at least you notice. The worst is when it does \textbf{not} crash, and does something different. Imagine that just before the limit of your stack there is an important variable: the one that says whether a user is authenticated, or the one that enables the ABS of a car. The overflow changes its value, and from that moment everything is out of your control. For those who study \textbf{cybersecurity}: this is ``a huge door for attackers to enter''.
+
+\paragraph{Takeaway of the unit.} Always reason on how your FreeRTOS program uses the heap (and remember that sometimes the stacks are taken from the heap), and on the size of your stacks. Whenever possible, enable the failure reports: they are not perfect, but they make your application better. A hook tells you that \emph{there is} a problem: it is up to you to decide if the program can skip that work, or must stop safely.
+
+\subsection{Where it is in the kernel (optional)}
+For those who want to look (it is a suggestion of the notes of the week; the kernel is in \texttt{freertos-labs/FreeRTOS/Source/}):
+\begin{itemize}
+    \item \texttt{include/stack\_macros.h}: \texttt{taskCHECK\_FOR\_STACK\_OVERFLOW}, the two levels;
+    \item \texttt{portable/GCC/ARM\_CM3/port.c}: \texttt{xPortPendSVHandler} saves the context of the task that leaves, then calls \texttt{vTaskSwitchContext} in \texttt{tasks.c}, which makes the check \textbf{before} choosing the next task;
+    \item \texttt{tasks.c}: \texttt{prvTaskCheckFreeStackSpace}, the small loop that counts the untouched bytes for the high-water mark and divides them by the size of a word.
+\end{itemize}
+
+\subsection{Exercises, from the self-assessment}
+\needspace{4\baselineskip}
+\paragraph{4. Read the captures of the heap.} (a) Compute the blocks of A, B, C and the payload of the tail. Why do we take the tail before freeing A and B? (b) Which free blocks are there in the two runs just after freeing B? (c) Why do the results differ, if both have 416 B free? Which numbers of \texttt{heap\_2} did you deduce, instead of reading them?
+
+\textbf{Solution.} (a) 144, 272, 80 B. The tail is a block of $62{,}248 - 144 - 272 - 80 = 61{,}752$ B, so its payload is 61,736. If it stayed free, both allocators would use it for the last request, with no need to join anything. (b) \texttt{heap\_2}: 144 and 272. \texttt{heap\_4}: 416. (c) \texttt{heap\_2} has fragmentation, $272 < 368 \leq 416$; \texttt{heap\_4} succeeds because it \textbf{joins}, not because it is first fit. The two sizes 144 and 272 are deduced: \texttt{heap\_2} prints only the total.
+
+\needspace{4\baselineskip}
+\paragraph{5. From the headroom to the size.} A task has 512 words, and after three tests the marks are 443, 389 and 317. (a) Convert them to bytes, and compute the use. (b) What is the smallest number of words that gives at least 25\% more than the largest use? With 256 words, how many would be left? (c) Why is neither size proven safe?
+
+\textbf{Solution.} (a) 1,772, 1,556 and 1,268 B; use 69, 123 and 195 words. (b) $\lceil 195 \times 1.25 \rceil = \mathbf{244}$ words (976 B), with 49 to spare; with 256, 61 words (244 B). (c) The mark describes only the calls that were tested: build and test again with prints, error handling and deeper calls.
+
+\needspace{4\baselineskip}
+\paragraph{6. The overflow report.} The program prints \texttt{STACK OVERFLOW in task depth}. (a) What did the hook report? Would a larger FreeRTOS heap help? (b) If a program crashes \emph{without} the message, can you exclude an overflow? (c) Which setting enables the check, and which function prints?
+
+\textbf{Solution.} (a) The check at the context switch found a problem in the stack of the task called \texttt{depth}. It is a static stack: the heap does not count. (b) No: the check runs only at the switch, method 1 misses a call that has already returned, and the damage can stop the program before the check or before the hook prints. (c) \texttt{configCHECK\_FOR\_STACK\_OVERFLOW} at 2, the pattern check; the function is \texttt{vApplicationStackOverflowHook}, in \texttt{bsp/hooks.c}.
+
+\section{Unit 2: summary}
+\begin{itemize}
+    \item \textbf{Heap API:} \texttt{pvPortMalloc}, \texttt{vPortFree}, \texttt{xPortGetFreeHeapSize} (a total, which does not include the cost of the next allocation), \texttt{vPortGetHeapStats} (largest block and number of blocks, \texttt{heap\_4}).
+    \item \textbf{The total does not tell you if a request will succeed}: you need one block that is large enough. 416 B free, 368 needed: \texttt{heap\_2} fails, \texttt{heap\_4} does not.
+    \item \textbf{High-water mark:} \texttt{uxTaskGetStackHighWaterMark} gives, in words, the smallest free space since the task exists. Use $=$ reserved $-$ smallest mark; add a margin; measure again.
+    \item \textbf{Stack overflow check:} only at the context switch. 1 looks at the pointer, 2 at the last 16 B of the pattern. No message does not mean no overflow.
+    \item \textbf{Hooks:} a switch in the configuration and a function with a fixed name that you write. They notify, they do not diagnose and do not repair. FreeRTOS has no default action.
+\end{itemize}
+
+
+\section{Unit 3 - Make the budget explicit}
+Two ideas of the previous units come together. First: the memory of tasks and objects can be \textbf{hidden}, when FreeRTOS takes it from its heap, or \textbf{explicit}, when we supply it. Second: we want to \textbf{measure} the memory that the whole system uses, and stay inside a limit. The program is \texttt{apps/budget.c}, the producer, the consumer and the queue of Unit 1, all with \textbf{static allocation}.
+
+\subsection{The requirement: 4,096 B}
+What must fit where? In the board there is enough memory\footnote{In class: ``in our board we have basically about 83,000 bytes''. The 83,720 B are not the RAM of the board: they are what the \emph{system} part of this program reserves. The linker script gives 4 MB of RAM to the program (\texttt{bsp/mps2\_m3.ld}).}, but we \textbf{set a limit}: the two tasks and the queue cannot use more than \textbf{4 KB}, also if there is more free. This is how a requirement looks: the rest of the memory may be for somebody else.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u3-ram-accounting.png}
+    \caption{The two numbers printed by the program. The limit of 4,096 B is only for the left part.}
+\end{figure}
+The system part is accounted separately: 65,536 B for the heap of the C library, 16,384 B for the stack used at startup and by the interrupts, and 1,800 B for the idle task, the other global variables and the padding. \textbf{There is no FreeRTOS heap in this program}: the \texttt{Makefile} defines \texttt{STATIC\_ONLY}, and with it \texttt{FreeRTOSConfig.h} sets \texttt{configSUPPORT\_DYNAMIC\_ALLOCATION} to 0.
+
+\paragraph{The application, on paper.}
+\begin{center}
+\small
+\begin{tabular}{P{0.55} P{0.33}}
+    \hline
+    \textbf{Reservation} & \textbf{Bytes} \\
+    \hline
+    Two tasks: a stack of 256 words and a control block of 72 B each & $2 \times (256 \times 4 + 72) = 2{,}192$ \\
+    One queue: eight slots of 128 B and a control block of 72 B & $8 \times 128 + 72 = 1{,}096$ \\
+    \hline
+    \textbf{Total} & \textbf{3,288} \\
+    \hline
+\end{tabular}
+\end{center}
+$4{,}096 - 3{,}288 = \mathbf{808}$ \textbf{B} are left under the limit. Each task has also a local record of 128 B: it is \textbf{already} counted, because it is in its stack. A record sent to the queue is \textbf{copied} into one of the slots, already counted too.
+
+\subsection{What is in the program: every byte has a name}
+\paragraph{The record.} This is the message that the tasks exchange, so its size is the size of every slot of the queue:
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+typedef struct
+{
+    uint32_t sequence;
+    uint32_t readings[ SAMPLE_WORDS - 1 ];
+} Sample;
+\end{lstlisting}
+The first field is a 32-bit number, 4 B; then there is an array of 32-bit numbers. With \texttt{SAMPLE\_WORDS} equal to 32 the record is $32 \times 4 = 128$ B: changing this constant makes the packet bigger or smaller. The consumer reads only the sequence number.
+
+\paragraph{The memory.} ``This is the very important part'': for each task the stack and the task control block, for the queue the control block and the slots.
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+static StackType_t producer_stack[ PRODUCER_WORDS ]
+    __attribute__( ( aligned( 8 ) ) );
+static StackType_t consumer_stack[ CONSUMER_WORDS ]
+    __attribute__( ( aligned( 8 ) ) );
+static StaticTask_t producer_tcb;
+static StaticTask_t consumer_tcb;
+
+static StaticQueue_t queue_control;
+static uint8_t queue_storage[ QUEUE_SLOTS * sizeof( Sample ) ];
+\end{lstlisting}
+\begin{itemize}
+    \item A stack is just an array. \texttt{aligned( 8 )} asks for an address that is a multiple of 8, because the Cortex-M3 wants an aligned stack.
+    \item When we used \texttt{xTaskCreate}, the task control block was allocated automatically. Now we need two variables that can hold it. The same for the queue: \texttt{StaticQueue\_t} is a variable large enough for the data structure that the kernel uses to manage it.
+    \item \texttt{queue\_storage} is a region that can contain all the slots: number of messages $\times$ size of a message.
+    \item They are all global variables, so they go in \texttt{.data} or \texttt{.bss}, depending on whether they are initialized: here none is, so \texttt{.bss}. The memory is reserved \textbf{from the start}, also if the program never creates anything.
+\end{itemize}
+
+\paragraph{And the idle task?} The kernel creates it by itself, and it needs a stack and a control block as well. Without a FreeRTOS heap there is no place to take them from, so the kernel \textbf{asks us}: it calls \texttt{vApplicationGetIdleTaskMemory}, a function that we must write, and it is in \texttt{bsp/static\_idle.c}. It returns the addresses of two static variables: 72 B, and 256 words. They are part of the 1,800 B of the system.
+
+\subsection{report\_budget: how to measure everything}
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+extern char _sdata, _ebss, _heap_bottom, _heap_top, __StackTop, __StackLimit;
+
+static void report_budget( void )
+{
+    size_t tasks = sizeof producer_stack + sizeof consumer_stack +
+                   sizeof producer_tcb + sizeof consumer_tcb;
+    size_t queue = sizeof queue_control + sizeof queue_storage;
+    size_t globals = ( uintptr_t ) &_ebss - ( uintptr_t ) &_sdata;
+    size_t c_heap = ( uintptr_t ) &_heap_top - ( uintptr_t ) &_heap_bottom;
+    size_t main_stack = ( uintptr_t ) &__StackTop - ( uintptr_t ) &__StackLimit;
+    ...
+    /* system = globals - tasks - queue + c_heap + main_stack */
+}
+\end{lstlisting}
+``A nice combination of many different things'':
+\begin{itemize}
+    \item \textbf{The tasks and the queue}: very easy, because everything is a variable. \texttt{sizeof} gives the size of each one, and we add them.
+    \item \textbf{The system}: a bit more complex. ``Who remembers where these symbols, that start with an underscore, are?'' In the \textbf{linker script}. What is not a variable of our program is still inside a region that the linker script defines, and the symbols are the addresses of the beginning and of the end of the regions. The \textbf{difference of two addresses} is the size of the region.
+    \item From \texttt{\_sdata} to \texttt{\_ebss} there are \emph{all} the global variables, ours included: so tasks and queue are subtracted, not to count them twice. Then the heap of the C library and the main stack are added.
+\end{itemize}
+
+\subsection{Try it: run it before creating anything}
+The version in \texttt{base/} defines all the memory, but creates neither the queue nor the tasks. Yet the report is already complete:
+{\verbatimscriptsize
+\begin{verbatim}
+$ make APP=budget run
+objects (bytes): stacks=1024+1024 task controls=72+72 queue control=72 slots=8*128
+application=3288 B (tasks=2192 queue=1096); fixed system=83720 B (C heap=65536 main stack=16384)
+\end{verbatim}}
+The first line is the list of the reservations, the same numbers of the table on paper; the second has the two totals. The remaining 1,800 B are $83{,}720 - 65{,}536 - 16{,}384$\footnote{The bytes of the system depend on the C library of your toolchain: compiling the same program with the one packaged by Ubuntu the report says 83,712 instead of 83,720, and the headroom of the producer is 191 instead of 189. The application part does not change.}.
+
+\subsection{Try it: create the queue}
+In \texttt{main}, after \texttt{report\_budget();}:
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+samples = xQueueCreateStatic( QUEUE_SLOTS, sizeof( Sample ),
+                              queue_storage, &queue_control );
+\end{lstlisting}
+The first two arguments are the same as \texttt{xQueueCreate}: how many slots, and the size of one of them. The last two are ours: the memory for the copies of the records, and the memory for the control block. \texttt{samples} is the handle, the name that we use to send and receive. If you use the version that is not static, those two arguments are not there, and the memory is taken from the heap.
+
+In class we called \texttt{report\_budget()} \textbf{again} right after this line. The output is \textbf{identical}: we created an object of the operating system, and the memory in use did not change, because it was already reserved.
+
+\subsection{Try it: create the tasks}
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+producer_task = xTaskCreateStatic( producer, "producer", PRODUCER_WORDS,
+                                   NULL, 2, producer_stack, &producer_tcb );
+consumer_task = xTaskCreateStatic( consumer, "consumer", CONSUMER_WORDS,
+                                   NULL, 1, consumer_stack, &consumer_tcb );
+configASSERT( samples != NULL && producer_task != NULL &&
+              consumer_task != NULL );
+vTaskStartScheduler();
+\end{lstlisting}
+We still give the function, the name, the size of the stack (in \textbf{words}), the argument and the priority, and at the end the pointer to the region of the stack and the pointer to the region of the control block. Each task has its own. The producer has priority 2 and the consumer 1: when both are ready, the producer runs first.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u3-static-objects.png}
+    \caption{Every object receives its own memory. The handles are what the rest of the program uses.}
+\end{figure}
+A third \texttt{report\_budget()} after the two tasks: again \textbf{the same numbers}. Three reports, before, after the queue, after the tasks, and nothing changes.
+
+\textbf{This is how about 90\% of the embedded software for real-time and safety applications is written.} There is no dynamic allocation, or it is really minimal: everything that matters is allocated statically, so you have full control over what the memory is doing, and you know the answer before the program runs.
+
+\paragraph{The first check is done.} 3,288 B, the requirement was 4 KB: from the point of view of the memory the program is fine. It is also the first step when you work in a \textbf{team}: somebody writes the requirements, you are in charge of the application software, you write it, you measure, you report, and you show that the requirement is respected. But we are \textbf{not done}: the reservation is right, and the program can still have problems when it runs.
+
+\subsection{What happens when the queue is full?}
+The queue has a fixed number of slots, so we must decide what to do when there is no room. It is a \textbf{policy}, and there are different ways:
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u3-policies.png}
+    \caption{Three policies. The choice depends on what the application can accept to lose.}
+\end{figure}
+\begin{enumerate}
+    \item \textbf{Make the queue bigger.} You measure, and you see that in several situations the queue is full. Very easy; but the number of the budget grows. There is still some room here, but not too much, and a bigger queue takes RAM also when it is empty.
+    \item \textbf{Wait.} When you send to a queue you can say how long to wait for a free slot. ``This is a perfect option, but you have to tell me the \emph{but}.'' Why can waiting be a problem in an RTOS application? Because it is \textbf{not predictable}: if the sender is a real-time task, that is not good.
+    \item \textbf{Do not wait, drop.} If there is no room, the record is lost, and the producer goes on.
+\end{enumerate}
+All the examples with queues that we did so far were waiting. So here we implement the \textbf{drop}, and we \textbf{count} how many records are lost.
+
+\subsection{Try it: send without waiting}
+Every time the producer\footnote{In class: ``every time the \emph{consumer} wants to send a message, the consumer is calling this offer function''. It is the producer that sends.} wants to send, it calls \texttt{offer}. In the base the function only measures how full the queue is; we add the real send:
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+static void offer( const Sample * sample )
+{
+    if( xQueueSend( samples, sample, 0 ) != pdPASS )
+    {
+        dropped++;
+    }
+
+    /* The lower-priority consumer cannot drain the queue between the
+     * send and this snapshot. Record the largest occupancy seen. */
+    unsigned queued = ( unsigned ) uxQueueMessagesWaiting( samples );
+    if( queued > peak )
+    {
+        peak = queued;
+    }
+}
+\end{lstlisting}
+\begin{itemize}
+    \item The last argument of \texttt{xQueueSend} is the \textbf{waiting time}. With \textbf{0}, if the queue is full, the function returns immediately.
+    \item So the \textbf{return value} becomes important: if it is not \texttt{pdPASS}, the record was not sent, and we count one drop. The records already in the queue are not touched: the \textbf{new} one is lost.
+    \item \texttt{uxQueueMessagesWaiting} says how many messages are in the queue now, and \texttt{peak} keeps the largest value. The measure is right because the producer has the higher priority: the consumer cannot take a record between the send and the measure.
+\end{itemize}
+
+\subsection{The two workloads}
+The producer sends 12 records, numbered from 0 to 11; the consumer tries to take one every 40 ms.
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+for( unsigned i = 0; i < SAMPLE_COUNT; i++ )         /* producer */
+{
+    sample.sequence = i;
+    offer( &sample );
+#ifndef DEMO_BURST
+    /* In the normal workload, each sample has time to be consumed. */
+    vTaskDelay( pdMS_TO_TICKS( 60 ) );
+#endif
+}
+producer_done = pdTRUE;
+vTaskSuspend( NULL );
+\end{lstlisting}
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+for( ;; )                                            /* consumer */
+{
+    if( xQueueReceive( samples, &item, 0 ) == pdPASS )
+    {
+        received++;
+        last = ( unsigned ) item.sequence;
+    }
+    else if( producer_done != pdFALSE )
+    {
+        break;                      /* queue empty and producer finished */
+    }
+    vTaskDelay( pdMS_TO_TICKS( 40 ) );
+}
+/* ... then it reads the two high-water marks, and only after it prints */
+\end{lstlisting}
+\begin{itemize}
+    \item \textbf{Normal}: the producer waits 60 ms after each send, the consumer looks every 40 ms: there is time to take a record before the next one arrives.
+    \item \textbf{Burst} (\texttt{DEMO=burst}): the producer does not wait. It has the higher priority, so it makes all its 12 sends before the consumer can run even once.
+\end{itemize}
+The sizes are parameters of the \texttt{Makefile}, and here they are the same in the two runs:
+{\verbatimscriptsize
+\begin{verbatim}
+$ make APP=budget PRODUCER_WORDS=256 CONSUMER_WORDS=256 QUEUE_SLOTS=8 SAMPLE_WORDS=32 run
+offered=12 received=12 dropped=0 peak=1/8 last=11
+headroom (words): producer=189 consumer=191
+
+$ make APP=budget PRODUCER_WORDS=256 CONSUMER_WORDS=256 QUEUE_SLOTS=8 SAMPLE_WORDS=32 DEMO=burst run
+offered=12 received=8 dropped=4 peak=8/8 last=7
+headroom (words): producer=189 consumer=191
+\end{verbatim}}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u3-queue-runs.png}
+    \caption{The same program with the same RAM. Only the instants in which the records arrive are different.}
+\end{figure}
+\begin{itemize}
+    \item \textbf{Normal}: all 12 received, no drops, and the \textbf{peak is 1 of 8}: every time the producer sent a record, the consumer was able to take it.
+    \item \textbf{Burst}: the peak is \textbf{8 of 8}, the queue filled up, and \textbf{4 records were dropped}. The records from 0 to 7 entered, so the last one received is number 7.
+    \item The headroom is the same in the two runs, $256 - 189 = 67$ and $256 - 191 = 65$ words used: the stacks do not see the difference, the queue does. The marks are read \emph{before} printing, so they do not include the \texttt{printf} of the report.
+\end{itemize}
+
+\subsection{How do you choose the size of a queue?}
+This is the reason why the example was in the lecture: it is an easy way to build a \textbf{measurement system} for this type of object.
+\begin{enumerate}
+    \item When the program is ready, switch the queue from the normal use, with a wait, to one that \textbf{does not wait}.
+    \item Count the \textbf{drops}, and record the \textbf{peak} every time you use the queue.
+    \item Run the program with your test inputs, \textbf{many times}, and collect the statistics.
+    \item Too close to the limit, or some drops: think again about your design. Peak 1 of 8, as in the normal run: you are \textbf{over-designing}, and wasting memory.
+\end{enumerate}
+The hard part is not in the code: the two runs are exactly the same program. It comes from the \textbf{application}: what is the largest burst that this program can receive in reality? It is not easy to know. Sometimes you estimate; sometimes you estimate and, to be safe, you double everything. When the budget is only 4 KB, these problems become very, very important.
+
+\subsection{The design review: a smaller budget}
+The notes of the week go one step further (this part was not discussed in class). The limit goes down by \textbf{25\%}, to $4{,}096 \times 0.75 = \mathbf{3{,}072}$ \textbf{B}, and the producer still must never wait. The original design needs 3,288 B: \textbf{216 too many}. What do we give up?
+
+\textbf{Step 1: what is fixed.} Two stacks and three control blocks: $2 \times 1{,}024 + 3 \times 72 = 2{,}264$ B. For the slots there are $3{,}072 - 2{,}264 = \mathbf{808}$ \textbf{B}, and eight slots of 128 B need 1,024.
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\textwidth]{contents/images/week-12/w12-u3-cap-cut.png}
+    \caption{With the stacks unchanged, only the slots can shrink.}
+\end{figure}
+\textbf{Step 2: the options}, with the same burst of 12 records:
+\begin{center}
+\small
+\begin{tabular}{P{0.3} P{0.16} P{0.11} P{0.13} P{0.12}}
+    \hline
+    \textbf{Design} & \textbf{Application} & \textbf{Left} & \textbf{Received} & \textbf{Dropped} \\
+    \hline
+    A. four slots of 128 B & 2,776 B & 296 B & 4 & 8 \\
+    B. eight slots of 64 B & 2,776 B & 296 B & 8 & 4 \\
+    six slots of 128 B & 3,032 B & 40 B & 6 & 6 \\
+    twelve slots of 64 B & 3,032 B & 40 B & 12 & 0 \\
+    twelve slots of 128 B & 3,800 B & \multicolumn{3}{l}{does not fit} \\
+    \hline
+\end{tabular}
+\end{center}
+\begin{itemize}
+    \item \textbf{A} keeps the \emph{whole} records, but fewer of them: good if a record without all its fields is useless, and the application can lose eight of them here.
+    \item \textbf{B} keeps more records, but only if 64 B carry \textbf{everything the consumer needs}. If they do not, you are losing data also in the records that arrive. The demo reads only the sequence number, so it proves nothing about this.
+    \item Twelve compact slots lose nothing \emph{with this burst}, but only 40 B are left, and a burst of 13 would lose one\footnote{A and B are in the outputs of the solution. The notes call the twelve compact slots ``a paper estimate'', not a recorded run: running \texttt{make APP=budget DEMO=burst QUEUE\_SLOTS=12 SAMPLE\_WORDS=16 run} gives 3,032 B, \texttt{received=12 dropped=0 peak=12/12}. The six full slots also give 3,032 B, and \texttt{received=6 dropped=6}.}.
+\end{itemize}
+\textbf{Step 3: which semantics do you need?} Every record, the oldest ones, or just the most recent? \emph{Drop the new one} keeps the history that is already in the queue. If only the \textbf{latest value} counts, a queue of one slot that is overwritten (next week) is smaller and always fresh, but the history is lost. Waiting for a \textbf{limited time} gives the consumer a chance, but costs a delay, and here it is forbidden. And no queue, however large, solves an arrival rate that stays higher than the service rate for ever.
+
+\textbf{Step 4: measure again.} Ledger, normal, burst, longer tests, peak, drops, and the marks of the stacks. With 64 B records they are 205 and 207 words instead of 189 and 191, because the local records of the tasks are smaller; it is not a reason to cut the stacks without other tests. The review is complete when it says not only ``it fits'', but also ``\textbf{here is what happens when it does not}''.
+
+\subsection{Exercises, from the self-assessment}
+\needspace{4\baselineskip}
+\paragraph{7. The static queue under load.} Two tasks with 256 words and 72 B of control block, one queue with 72 B and eight slots of 128 B; limit 4,096 B, system 83,720 B. (a) RAM of the application, space left, total with the system. (b) For the two runs: received, dropped, peak, and the value of \texttt{last}. (c) Does a send with zero wait mean that the producer never stops, or that the record is delivered?
+
+\textbf{Solution.} (a) $2{,}048 + 144 + 72 + 1{,}024 = \mathbf{3{,}288}$ B; 808 left; $83{,}720 + 3{,}288 = \mathbf{87{,}008}$ B. (b) Normal: 12, 0, 1 of 8, \texttt{last=11}. Burst: 8, 4, 8 of 8, \texttt{last=7}. (c) Neither. It never waits \emph{for a slot}; copying the record still takes time, and the 60 ms of the normal run are a delay that we wrote. And a full queue refuses the record: nothing is guaranteed.
+
+\needspace{4\baselineskip}
+\paragraph{8. The budget is cut by 25\%.} Same objects, limit 3,072 B, no waiting. Give one design that keeps the 128 B records, and one that uses 64 B.
+
+\textbf{Solution.} It is the design review above: fixed part 2,264 B, 808 B for the slots, design A (4 received, 8 dropped) and design B (8 received, 4 dropped), both of 2,776 B. Say for each one \emph{when} you would accept it, and what you would measure again.
+
+\section{Unit 3: summary}
+\begin{itemize}
+    \item \textbf{Static creation:} \texttt{xTaskCreateStatic} and \texttt{xQueueCreateStatic} are the usual calls plus two pointers to our memory. No heap is needed, but the idle task must receive its memory too, from \texttt{vApplicationGetIdleTaskMemory}.
+    \item \textbf{Measure the reservations:} \texttt{sizeof} for our variables, differences between symbols of the linker script for the rest. Creating the objects does not change the numbers.
+    \item \textbf{A full queue needs a policy:} more slots, wait, or drop. In a real-time task, waiting is not predictable. \texttt{xQueueSend( ..., 0 )} and a counter of the drops.
+    \item \textbf{Size a queue by measuring:} no wait, count drops and peak, many runs. The worst burst comes from the application, not from the code.
+    \item \textbf{It fits is not enough:} the same 3,288 B lose 0 or 4 records, depending on when they arrive.
+\end{itemize}
+
+\section{Week 12: where to find the code}
+{\sloppy \path{freertos-labs/week-12/} holds \path{base/} and \path{solution/}; the kernel is in \path{freertos-labs/FreeRTOS/Source/}, with the five allocators in \path{portable/MemMang/}. In the solution (paths relative to \path{freertos-labs/week-12/solution/}):\par}
+\begin{itemize}\sloppy
+    \item \texttt{Makefile}: \texttt{APP} (\texttt{heap}, \texttt{stack}, \texttt{budget}), \texttt{HEAP} (2 or 4), \texttt{DEMO} (\texttt{overflow}, \texttt{burst}) and the four sizes of \texttt{budget};
+    \item \texttt{FreeRTOSConfig.h}: size of the heap, static and dynamic allocation, the two switches of the failure reports;
+    \item \texttt{apps/heap.c}, \texttt{apps/stack.c} and \texttt{apps/budget.c}: the three programs;
+    \item \texttt{bsp/hooks.c}: the two failure hooks, and the function of \texttt{configASSERT};
+    \item \texttt{bsp/static\_idle.c}: the memory of the idle task; \texttt{bsp/mps2\_m3.ld}: the linker script with the symbols of the report;
+    \item \texttt{HEAP.md} and \texttt{README.md}: all the expected outputs.
+\end{itemize}
+Every file in the solution folder is commented. If these notes and the code ever disagree, \textbf{the code is the reference}. The resources of the week: the lecture notes, a self-assessment of eight exercises (all solved in this chapter), the starting code and the full solution. The lab of the next week (\path{freertos-labs/week-13-lab/}) is on this topic: a monitor that lists every block of the heap with its owner, an allocator with fixed blocks, a program with no heap, and a policy in place of the hook that stops the board.
+
+\paragraph{Before the next class.}
+\begin{itemize}
+    \item Redo on paper the ledger, the two traces and the three diagnoses of Unit 1, without looking at the solutions.
+    \item Recompute every number printed by \texttt{heap.c}, from 62,248 to 48.
+    \item Change \texttt{STACK\_WORDS} to 256, predict the three headroom values, and check them.
+    \item Run \texttt{budget} with four slots, then with 64 B records, and predict received, dropped and peak.
+\end{itemize}
+
+
+\section{A prova di coglione}
+Un sistema embedded ha poca RAM, sempre la stessa, e se la dividono FreeRTOS e l'applicazione. Questa settimana si impara a \textbf{contare i byte} (ci sta tutto?), a \textbf{capire perché una richiesta fallisce} e a \textbf{decidere che cosa fare} quando la memoria non basta. È l'ultimo argomento tecnico del corso, e il prof ha detto più volte che questi esercizi possono uscire all'esame.
+\begin{itemize}
+    \item \textbf{Unità 1: contare la RAM (solo carta).} Il conto delle prenotazioni, stack contro heap, first fit e best fit con le regole di FreeRTOS, le tre diagnosi. È la parte da prima parte d'esame.
+    \item \textbf{Unità 2: diagnosticare i guasti (codice).} \texttt{heap.c} fa fallire una richiesta con \texttt{heap\_2} e non con \texttt{heap\_4}; \texttt{stack.c} misura quanto stack è stato usato e poi lo sfonda apposta.
+    \item \textbf{Unità 3: il budget esplicito (codice).} \texttt{budget.c}: due task e una coda con la memoria data da noi, e che cosa succede quando la coda è piena.
+\end{itemize}
+
+\subsection{Unità 1}
+\subsubsection*{1. Prenotata non vuol dire usata}
+Ogni byte della RAM è in uno di tre stati: \textbf{in uso}, \textbf{prenotato ma non usato}, \textbf{di nessuno}.
+\begin{itemize}
+    \item \emph{Il programma entra nella scheda?} Si sommano le \textbf{prenotazioni}, a dimensione piena: uno stack di 1 KB conta 1 KB anche se è vuoto.
+    \item \emph{Questa prenotazione è grande giusta?} Si \textbf{misura} l'uso mentre il programma gira (Unità 2).
+\end{itemize}
+È come i posti al ristorante: un tavolo prenotato è occupato anche se non è ancora arrivato nessuno.
+
+\subsubsection*{2. Stack contro heap}
+\begin{center}
+\footnotesize
+\begin{tabular}{P{0.2} P{0.34} P{0.36}}
+    \hline
+     & \textbf{Stack} & \textbf{Heap} \\
+    \hline
+    \textbf{Di chi è} & uno per ogni task & uno solo, di tutti \\
+    \textbf{Chi lo gestisce} & la CPU, con le chiamate & l'allocatore, quando lo chiami tu \\
+    \textbf{Quanto dura il dato} & finché la \textbf{funzione} non ritorna & da \texttt{pvPortMalloc} a \texttt{vPortFree} \\
+    \textbf{Si libera da solo?} & sì & \textbf{no} \\
+    \hline
+\end{tabular}
+\end{center}
+\attn quanto stack serve? \textbf{Non} la somma di tutte le funzioni, ma la catena di chiamate \textbf{più profonda}. Se \texttt{f} ritorna e poi si chiama \texttt{g}, usano lo stesso spazio: conta la più grande delle due.
+
+\subsubsection*{3. Il conto della RAM (il \emph{ledger})}
+\begin{center}
+\fbox{\parbox{0.86\textwidth}{\centering
+RAM prenotata $=$ sistema $+$ heap intero $+$ task statici $+$ oggetti statici\\[3pt]
+task statico $=$ parole di stack $\times 4 +$ control block\\[3pt]
+coda statica $=$ slot $\times$ dimensione del messaggio $+$ control block}}
+\end{center}
+\regl ogni prenotazione si conta \textbf{una volta sola}. Se il task è creato con \texttt{xTaskCreate} (dinamico), stack e control block sono \textbf{già dentro l'heap}: non si aggiungono. Se è creato con \texttt{xTaskCreateStatic}, sono fuori dall'heap e si aggiungono.\nl
+\esem 3,072 B di scheda. Sistema 512, heap 1,024, due task statici da 96 parole con control block di 80 B, una coda con control block di 64 B e 8 slot da 12 B.
+\begin{itemize}
+    \item task: $2 \times (96 \times 4 + 80) = 928$; coda: $8 \times 12 + 64 = 160$;
+    \item totale: $512 + 1{,}024 + 928 + 160 = \mathbf{2{,}624}$ B; restano $\mathbf{448}$ B.
+\end{itemize}
+Se poi chiedi 256 B \emph{all'heap}, il totale \textbf{non cambia}: l'heap era già contato tutto.\nl
+\attn le variabili locali sono già nello stack del loro task, non sono una riga in più.
+
+\subsubsection*{4. Quanto è grande davvero un blocco}
+Chiedi $n$ byte e l'allocatore ne prende di più: 8 B di \textbf{header} (dove scrive quanto è grande il blocco) e un \textbf{padding} per restare su multipli di 8.
+\begin{center}
+\fbox{\parbox{0.8\textwidth}{\centering
+blocco $= n + 8 + \bigl(8 - (n \bmod 8)\bigr)$\\[3pt]
+se $n$ è multiplo di 8: blocco $= n + 16$}}
+\end{center}
+\esem $41 = 5 \times 8 + 1$, resto 1, padding 7: $41 + 8 + 7 = 56$. $128$: resto 0, padding \textbf{8} (non 0!): $128 + 8 + 8 = 144$.\nl
+\attn il blocco è \textbf{sempre} un multiplo di 8. Se non ti viene, hai sbagliato il padding.
+
+\subsubsection*{5. First fit e best fit, passo per passo}
+\begin{itemize}
+    \item \textbf{First fit} (\texttt{heap\_4}): il \textbf{primo} blocco libero abbastanza grande, partendo dagli indirizzi bassi.
+    \item \textbf{Best fit} (\texttt{heap\_2}): il \textbf{più piccolo} fra quelli abbastanza grandi.
+\end{itemize}
+Il metodo a mano, sempre uguale:
+\begin{enumerate}
+    \item converti \textbf{prima} tutte le richieste in blocchi, con la formula;
+    \item scrivi la lista dei blocchi liberi in ordine di indirizzo;
+    \item per ogni richiesta: scegli il blocco, calcola l'avanzo. Avanzo \textbf{maggiore di 16}: si divide, e l'avanzo resta libero \textbf{al suo posto} nella lista. Avanzo di \textbf{16 o meno}: si prende tutto il blocco;
+    \item riscrivi la lista, e passa alla richiesta dopo.
+\end{enumerate}
+\esem liberi 112 e 72, richieste di 49 e 89 B, cioè blocchi da \textbf{64} e \textbf{104}.
+\begin{itemize}
+    \item \textbf{First fit}: 64 in 112, avanzo 48, si divide: 48, 72. Per 104 non c'è posto: 120 liberi in tutto, il più grande è 72.
+    \item \textbf{Best fit}: 64 in 72, avanzo 8, si prende tutto: 112. Poi 104 in 112, avanzo 8, si prende tutto: nessun blocco libero, tutto servito.
+\end{itemize}
+\regl verifica finale: byte dati via $+$ byte liberi $=$ totale iniziale.\nl
+\attn best fit \textbf{non} è sempre migliore: dipende dalla sequenza di richieste.
+
+\subsubsection*{6. Unire i blocchi liberi (\emph{coalescing})}
+Quando liberi un blocco, \texttt{heap\_4} guarda il vicino prima e quello dopo: se sono liberi, ne fa uno solo. \texttt{heap\_2} non lo fa mai. Non si può unire attraverso un blocco in uso, e i blocchi in uso non si spostano.
+\begin{center}
+\footnotesize
+\begin{tabular}{P{0.1} P{0.32} P{0.46}}
+    \hline
+    \textbf{Schema} & \textbf{Come funziona} & \textbf{Quando} \\
+    \hline
+    \texttt{heap\_1} & alloca e basta, non libera & oggetti creati una volta; tempo sempre uguale \\
+    \texttt{heap\_2} & best fit, non unisce & molte allocazioni e pochissime free \\
+    \texttt{heap\_3} & usa \texttt{malloc}/\texttt{free} della libreria C & se la libreria c'è, e ti va bene il suo tempo \\
+    \texttt{heap\_4} & first fit, \textbf{unisce} & il caso generale \\
+    \texttt{heap\_5} & come \texttt{heap\_4}, su più zone di RAM & RAM divisa in pezzi non contigui \\
+    \hline
+\end{tabular}
+\end{center}
+
+\subsubsection*{7. Perché la richiesta è fallita?}
+In quest'ordine:
+\begin{enumerate}
+    \item la lista dei blocchi è sana? Se un indirizzo è fuori dall'heap: \textbf{corruzione}, e i numeri non valgono più niente;
+    \item il \textbf{totale} libero è minore del blocco che serve? \textbf{Esaurimento} (\emph{exhaustion});
+    \item il totale basta ma il \textbf{più grande} no? \textbf{Frammentazione} esterna.
+\end{enumerate}
+\esem servono 104 B. Liberi 48 e 40: totale 88, esaurimento. Liberi 64 e 64 con un blocco in uso in mezzo: totale 128, il più grande 64, frammentazione. Un blocco libero di 128 con l'indirizzo fuori dall'heap: corruzione.\nl
+\attn si confronta con il \textbf{blocco} (104), non con i byte chiesti (89).
+
+\subsection{Unità 2}
+\subsubsection*{8. \texttt{heap.c}: la sequenza da saper rifare}
+Alloca A (128), B (256), C (64), poi \textbf{tutto il resto} (il \emph{tail}, la fine dell'heap), libera A e B, chiede 352.
+\begin{center}
+\footnotesize
+\begin{tabular}{P{0.3} P{0.12} P{0.17} P{0.27}}
+    \hline
+    \textbf{Passo} & \textbf{Blocco} & \textbf{Liberi} & \textbf{Blocchi liberi} \\
+    \hline
+    inizio & & 62,248 & 1 \\
+    alloca A, 128 & 144 & 62,104 & 1 \\
+    alloca B, 256 & 272 & 61,832 & 1 \\
+    alloca C, 64 & 80 & 61,752 & 1 \\
+    alloca il resto, 61,736 & 61,752 & 0 & 0 \\
+    libera A & 144 & 144 & 1 \\
+    libera B & 272 & 416 & \texttt{heap\_4}: 1; \texttt{heap\_2}: 2 \\
+    chiede 352 & 368 & 48 & \texttt{heap\_4}: sì; \texttt{heap\_2}: \textbf{fallisce} \\
+    \hline
+\end{tabular}
+\end{center}
+\begin{itemize}
+    \item Perché chiedere \texttt{xPortGetFreeHeapSize() - 16}? Perché la funzione dice i byte liberi, ma ogni richiesta ne costa 16 in più (header e padding): se chiedi il numero esatto, fallisce.
+    \item Perché occupare tutto? Se il \emph{tail} restasse libero, tutti e due gli allocatori la userebbero per i 352 B e non si vedrebbe nessuna differenza.
+    \item \texttt{vPortFree( a )} prende solo il puntatore: la dimensione la legge negli 8 B di header che stanno subito prima.
+    \item \texttt{( void ) c;} non libera niente: serve solo a zittire il compilatore.
+\end{itemize}
+
+\subsubsection*{9. Gli hook}
+Un \textbf{hook} è una funzione con un \textbf{nome fisso}, che \textbf{scrivi tu} e che \textbf{chiama il kernel} quando succede qualcosa. Si accende in \texttt{FreeRTOSConfig.h}.
+\begin{itemize}
+    \item \texttt{configUSE\_MALLOC\_FAILED\_HOOK 1} $\to$ \texttt{vApplicationMallocFailedHook()}, quando \texttt{pvPortMalloc} non trova un blocco. Anche senza hook, la funzione ritorna \textbf{\texttt{NULL}}.
+    \item \texttt{configCHECK\_FOR\_STACK\_OVERFLOW} a \texttt{1} o \texttt{2} $\to$ si chiama la funzione \texttt{vApplicationStackOverflowHook( task, nome )}.
+\end{itemize}
+Linux ferma il programma (\emph{segmentation fault}); FreeRTOS non fa \textbf{niente} da solo: nell'hook porti il sistema in uno stato sicuro (l'auto che avvisa il guidatore). L'hook dice \emph{che} è fallito, non \emph{perché}.
+
+\subsubsection*{10. Misurare lo stack: il segno dell'acqua alta}
+Alla creazione FreeRTOS riempie tutto lo stack con \texttt{0xa5}. Poi la funzione \texttt{uxTaskGetStackHighWaterMark( NULL )} parte dal \textbf{fondo} e conta le parole che hanno ancora quel valore: è lo spazio libero \textbf{minimo da quando il task esiste}, non quello di adesso. È l'elastico sulla forcella della mountain bike: sale a ogni botta e non torna indietro.\nl
+\esem 512 parole, tre misure dopo \texttt{work(1)}, \texttt{work(4)}, \texttt{work(8)}: 443, 389, 317. Le misure sono prese \textbf{fuori} da \texttt{work}, quando lo stack è già tornato su: se la funzione guardasse lo stack pointer sarebbero tutte uguali.
+\begin{center}
+\fbox{\parbox{0.86\textwidth}{\centering
+uso $=$ prenotato $-$ headroom \textbf{più piccolo} $= 512 - 317 = 195$ parole ($\times 4 = 780$ B)\\[3pt]
+taglia da provare $\geq$ uso $\times 1.25 = 243.75$, quindi 244; si prova 256 ($256 - 195 = 61$ libere)}}
+\end{center}
+\attn il risultato è in \textbf{parole}, non in byte, e vale solo per le chiamate provate nel test.\nl
+\regl prima si salvano le misure, poi si stampa: anche \texttt{printf} usa lo stack.
+
+\subsubsection*{11. Stack overflow: chi se ne accorge?}
+FreeRTOS controlla \textbf{solo al context switch}, quando il task lascia la CPU. L'heap invece è controllato a ogni allocazione.
+\begin{itemize}
+    \item \textbf{Metodo 1}: guarda lo \textbf{stack pointer}. Se la chiamata profonda è già ritornata, il puntatore è di nuovo dentro: non vede niente.
+    \item \textbf{Metodo 2}: guarda gli \textbf{ultimi 16 B} dello stack. Se non sono più \texttt{0xa5a5a5a5}, qualcuno ci è passato, anche se poi è tornato indietro. Sul nostro port controlla \textbf{solo} questo, non anche il puntatore (vale il codice, \texttt{stack\_macros.h}).
+\end{itemize}
+Nessuno dei due è perfetto e nessuno dei due protegge: \textbf{nessun messaggio non vuol dire nessun overflow}. Il caso peggiore non è il crash, è quando il programma continua con una variabile cambiata (utente autenticato, ABS).\nl
+\attn in \texttt{STACK OVERFLOW in task depth}, \texttt{depth} è il \textbf{nome del task}.
+
+\subsection{Unità 3}
+\subsubsection*{12. Creazione statica}
+Le solite chiamate, più \textbf{due puntatori alla nostra memoria}:
+\begin{lstlisting}[language=C, showstringspaces=false, basicstyle=\ttfamily\footnotesize]
+static StackType_t  stack[ 256 ] __attribute__( ( aligned( 8 ) ) );
+static StaticTask_t tcb;
+task = xTaskCreateStatic( f, "nome", 256, NULL, 2, stack, &tcb );
+
+static uint8_t       storage[ 8 * sizeof( Sample ) ];
+static StaticQueue_t control;
+queue = xQueueCreateStatic( 8, sizeof( Sample ), storage, &control );
+\end{lstlisting}
+\begin{itemize}
+    \item La memoria è di variabili globali: è prenotata \textbf{prima} che il programma parta, e creare gli oggetti non cambia il conto. In aula il report è stato stampato tre volte, sempre uguale.
+    \item Circa il 90\% del software real-time e safety è fatto così: niente heap, si sa tutto in anticipo.
+    \item Anche l'idle task vuole la sua memoria. Il kernel la chiede con una funzione che scriviamo noi, \texttt{vApplicationGetIdleTaskMemory}.
+    \item Come si misura: \texttt{sizeof} per le nostre variabili, differenza fra simboli del linker script (\texttt{\_sdata}, \texttt{\_ebss}, \dots) per il resto.
+\end{itemize}
+\esem due task da 256 parole, coda da 8 slot di 128 B, control block da 72 B: $2 \times 1{,}024 + 3 \times 72 + 1{,}024 = \mathbf{3{,}288}$ B, sotto il limite di 4,096 con 808 B di avanzo.
+
+\subsubsection*{13. La coda è piena: che cosa si fa?}
+\begin{itemize}
+    \item \textbf{Più slot}: facile, ma costa RAM anche a coda vuota.
+    \item \textbf{Aspettare}: non perde niente, ma il tempo del task \textbf{non è più prevedibile}.
+    \item \textbf{Buttare} il messaggio nuovo: \texttt{xQueueSend( q, \&x, 0 )}; se non ritorna \texttt{pdPASS}, si conta un \emph{drop}.
+\end{itemize}
+\esem 12 messaggi, 8 slot. Uno ogni 60 ms, con il consumer che guarda ogni 40: 12 ricevuti, 0 persi, picco 1/8. Tutti insieme (\emph{burst}), con il producer a priorità più alta: \textbf{8 ricevuti, 4 persi}, picco 8/8, l'ultimo ricevuto è il numero 7 (si conta da 0). La RAM è la stessa nei due casi.\nl
+\regl per scegliere la taglia di una coda: togli l'attesa, conta i drop e il picco, ripeti con molti input. Picco 1/8: coda troppo grande. Drop: coda troppo piccola, o consumer troppo lento.
+
+\subsubsection*{14. Se il limite scende a 3,072 B}
+Parte fissa: $2 \times 1{,}024 + 3 \times 72 = 2{,}264$ B. Per gli slot restano 808 B.
+\begin{itemize}
+    \item 4 slot da 128 B: 2,776 B, nel burst 4 ricevuti e 8 persi. Messaggi interi, ma pochi.
+    \item 8 slot da 64 B: 2,776 B, 8 ricevuti e 4 persi. Solo se in 64 B ci sta \textbf{tutto} quello che serve.
+\end{itemize}
+Una buona risposta dice \textbf{che cosa si perde e perché è accettabile}, non solo che ci sta.
+
+\subsubsection*{Promemoria API della settimana}
+\begin{center}
+\footnotesize
+\begin{tabular}{P{0.5} P{0.42}}
+    \hline
+    \textbf{chiamata} & \textbf{a che cosa serve} \\
+    \hline
+    \texttt{p = pvPortMalloc( n )} & prende $n$ byte dall'heap; \texttt{NULL} se non c'è un blocco \\
+    \texttt{vPortFree( p )} & restituisce il blocco \\
+    \texttt{xPortGetFreeHeapSize()} & byte liberi in \textbf{totale} \\
+    \texttt{vPortGetHeapStats( \&stats )} & \texttt{xSizeOfLargestFreeBlockInBytes}, \texttt{xNumberOfFreeBlocks} (\texttt{heap\_4}) \\
+    \texttt{uxTaskGetStackHighWaterMark( task )} & headroom minimo, in \textbf{parole}; \texttt{NULL} $=$ io \\
+    \texttt{xTaskCreateStatic( f, nome, parole, arg, prio, stack, \&tcb )} & task con la nostra memoria; ritorna l'handle \\
+    \texttt{xQueueCreateStatic( n, size, storage, \&control )} & coda con la nostra memoria \\
+    \texttt{xQueueSend( q, \&x, 0 )} & invia senza aspettare; \texttt{pdPASS} se c'era posto \\
+    \texttt{uxQueueMessagesWaiting( q )} & quanti messaggi ci sono adesso \\
+    \texttt{vApplicationMallocFailedHook()} & hook: richiesta all'heap fallita \\
+    \texttt{vApplicationStackOverflowHook( task, nome )} & hook: stack sfondato \\
+    \texttt{vApplicationGetIdleTaskMemory( ... )} & memoria dell'idle task (allocazione statica) \\
+    \texttt{configTOTAL\_HEAP\_SIZE} & dimensione dell'heap, in byte \\
+    \texttt{make HEAP=2 run}, \texttt{make HEAP=4 run} & \texttt{heap.c} con i due allocatori \\
+    \texttt{make APP=stack [DEMO=overflow] run} & misura dello stack, oppure overflow \\
+    \texttt{make APP=budget [DEMO=burst] run} & budget, arrivi normali o tutti insieme \\
+    \hline
+\end{tabular}
+\end{center}
+
+% ripristina l'impostazione di pagina salvata all'inizio del capitolo
+\makeatletter\let\@texttop\wixSavedTextTop\let\@textbottom\wixSavedTextBottom\makeatother

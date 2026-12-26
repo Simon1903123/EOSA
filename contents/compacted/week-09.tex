@@ -1,0 +1,414 @@
+\begin{compact}{9}
+\chapter{Real-time with shared resources}
+
+In weeks 5 and 6 the tasks were \textbf{independent}. If they share resources, an urgent task may wait for a less urgent one, and the earlier tests no longer hold. Three steps: (1) the four protocols, with schedules, blocking time and RTA (the kind of exercise you must be able to do by hand); (2) how to compare theory and FreeRTOS in QEMU; (3) inversion, mutexes, task notifications and event groups.
+
+\section{Priority inversion}
+\srcnote{week 9 notes, ``A high-priority task can wait for a low-priority one'', ``Unbounded priority inversion''; week 9 self-assessment, 1--2}
+
+\begin{rulebox}[Definitions]
+\begin{itemize}
+\item \textbf{Priority inversion}: a task waits for a task of \textbf{lower} priority, because of a resource.
+\item \textbf{Blocked}: waiting for a \textbf{less} urgent task (which holds the resource). \textbf{Preempted}: waiting for a \textbf{more} urgent task, and this is normal.
+\item \textbf{Blocking time} $B$: the \textbf{longest} time a task can stay blocked.
+\end{itemize}
+\end{rulebox}
+A short inversion is \textbf{unavoidable}: a task halfway through its critical section must finish it, or the data stay half-updated. The problem is when it has no bound. The example of the whole week (priorities A $>$ B $>$ C $>$ D):
+\begin{center}\small
+\begin{tabular}{@{}lcccl@{}}
+\toprule
+\textbf{task} & \textbf{priority} & \textbf{arrives} & \textbf{C} & \textbf{critical section} \\
+\midrule
+A & 4 & 2 & 1 & none \\
+B & 3 & 3 & 3 & \cc{S, from 1 for 1} \\
+C & 2 & 4 & 2 & none \\
+D & 1 & 0 & 6 & \cc{S, from 1 for 4} \\
+\bottomrule
+\end{tabular}
+\end{center}
+\cc{S, from 1 for 4}: after 1 unit of its \textbf{own execution} (not of time) the task holds S for 4 units.
+\Gantt[arr={A/2,B/3,C/4,D/0}]{A,B,C,D}{DDABCCDDDBBD}
+D takes S at 1. B starts at 3 and wants S at 4: \textbf{blocked}. But C, which does not use S, arrives at 4 and preempts D: D does not run, so it cannot release S. B resumes only at 9: it waited 5 slots, 2 of them because of C. Every task of \textbf{medium} priority adds all of its own time: the inversion is \textbf{unbounded}.
+
+\section{The four protocols}
+\srcnote{week 9 notes, ``Four protocols, one task set'' -- ``The four protocols, side by side''; \texttt{tools/schedsim/README.md}, ``Week 9: shared resources''}
+
+A protocol changes the priority of a task around its critical sections. \textbf{Ceiling} of a resource: the \textbf{highest priority among the tasks that use it} (here the ceiling of S is 3, B's priority).
+\begin{rulebox}[The rules]
+\begin{itemize}
+\item \textbf{NPP} (non-preemptive protocol): while a task holds a resource \textbf{nobody can preempt it}.
+\item \textbf{HLP} (highest locker, or immediate ceiling): at the lock the priority rises \textbf{at once to the ceiling}; at the unlock it goes back to the previous one.
+\item \textbf{PIP} (priority inheritance): when a task blocks, the holder of the resource \textbf{inherits its priority} until the unlock.
+\item \textbf{PCP} (priority ceiling): like PIP, plus a \textbf{test at every lock}, even if the resource is free: the lock is granted only if the priority of the task is \textbf{higher than the ceilings of all the resources held by other tasks}. Otherwise the task blocks and the holder inherits.
+\end{itemize}
+\end{rulebox}
+\compactfig[1]{w9-compare.png}{The same task set under the four rules. The dark bar is the critical section on S.}
+
+\textbf{What changes in the schedule}:
+\begin{itemize}
+\item \textbf{NPP}: \str{DDDDDABBBCCD}. D cannot be stopped from 1 to 5. A pays too, although it has \textbf{nothing to do} with S.
+\item \textbf{HLP}: \str{DDADDDBBBCCD}. D rises to 3 already at tick 1. A (4) is above the ceiling and goes ahead; B, at equal priority, does not preempt the running task.
+\item \textbf{PIP}: \str{DDABDDDBBCCD}. B starts and runs its part outside the section; only at 4, when it blocks, D rises to 3.
+\item \textbf{PCP}: same as PIP, because with \textbf{a single} resource the test adds nothing.
+\end{itemize}
+
+\begin{rulebox}[Method: drawing the schedule with a protocol]
+At every slot:
+\begin{enumerate}
+\item Write who is active and the \textbf{current} priority (NPP: maximum for the holder; HLP: ceiling; PIP and PCP: the highest among the tasks it is blocking).
+\item Pick the highest. On a tie the running task continues.
+\item If one of its critical sections \textbf{starts} in this slot, try the lock: is the resource free? (PCP: does the ceiling test pass too?) If \textbf{not}, the task is blocked, the holder inherits (PIP, PCP), and \textbf{you go back to step 2 in the same slot}: the attempt costs zero.
+\item Count the units of execution to know when the section ends. At the unlock the priority goes back, and the waiting task tries again.
+\end{enumerate}
+\end{rulebox}
+
+\subsection*{Slot by slot, PIP}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}clL@{}}
+\toprule
+\textbf{slot} & \textbf{runs} & \textbf{why} \\
+\midrule
+0 & D & it is alone \\
+1 & D & it has run 1 unit: takes S \\
+2 & A & arrives, priority 4 \\
+3 & B & arrives, priority 3; its first unit is outside the section \\
+4 & D & B wants S: blocked. D \textbf{inherits 3}. C arrives (2) and cannot preempt it \\
+5, 6 & D & third and fourth unit of the section, then unlock: D goes back to 1 \\
+7, 8 & B & takes S, then its last unit \\
+9, 10 & C & \\
+11 & D & its last unit \\
+\bottomrule
+\end{tabularx}
+\end{center}
+C waits from 4 to 7 even though it does not use S: this is \textbf{push-through blocking}, a medium task stopped by an inherited priority. It is exactly what protects B.
+
+\section{Two resources: PIP versus PCP}
+\srcnote{week 9 notes, ``PIP: chained blocking and the blocking time'', ``PCP: the priority ceiling protocol''; week 9 self-assessment, 5--6}
+
+\begin{center}\small
+\begin{tabular}{@{}lcccl@{}}
+\toprule
+\textbf{task} & \textbf{arrives} & \textbf{C} & \textbf{T} & \textbf{critical section} \\
+\midrule
+A (4) & 3 & 2 & 8 & \cc{S, from 0 for 1} \\
+B (3) & 2 & 2 & 10 & \cc{Q, from 0 for 1} \\
+C (2) & 1 & 4 & 20 & \cc{S, from 0 for 3} \\
+D (1) & 0 & 3 & 40 & \cc{Q, from 0 for 2} \\
+\bottomrule
+\end{tabular}
+\hspace{1.2em}
+\begin{tabular}{@{}lc@{}}
+\toprule
+\textbf{resource} & \textbf{ceiling} \\
+\midrule
+S (A, C) & 4 \\
+Q (B, D) & 3 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\compactfig[1]{w9-pip-vs-pcp.png}{PIP: \str{DCDCCAABBCD}. PCP: \str{DDBAABCCCCD}.}
+\textbf{PIP}: D takes Q, C takes S. At 2 B wants Q: blocked by D. At 3 A wants S: blocked by C, which inherits 4 and goes ahead of B. So \textbf{a single job of B is stopped by two critical sections} (D on Q, then C on S): \textbf{chained blocking}.
+
+\textbf{PCP}, the three tests:
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}clllL@{}}
+\toprule
+\textbf{t} & \textbf{request} & \textbf{held by others} & \textbf{test} & \textbf{outcome} \\
+\midrule
+1 & C wants S (free) & Q, ceiling 3 & $2 > 3$? no & \textbf{denied}: C blocked, D inherits 2 and finishes with Q \\
+2 & B wants Q & none & -- & granted \\
+3 & A wants S & none & -- & granted: A finishes at 5 instead of 7 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+C is stopped \textbf{before} it takes S, so it cannot get in A's way. PIP asks ``who is blocked now?''; PCP also asks ``can this lock create a chain later?''. With HLP the schedule here is the same as with PCP.
+\begin{rulebox}[What PCP prevents]
+\begin{itemize}
+\item \textbf{No chained blocking}: a job is blocked \textbf{at most once}.
+\item \textbf{No deadlock}: if T1 takes S then Q and T2 takes Q then S, the second one to arrive is denied already its \textbf{first} lock, because the ceiling of the held resource is at least its own priority.
+\end{itemize}
+\end{rulebox}
+\compactfig[1]{w9-pcp-deadlock.png}{With PIP the deadlock is still possible. With PCP the first lock of T1 is denied, and T2 finishes.}
+
+\section{Comparison}
+\srcnote{week 9 notes, ``The four protocols, side by side''; week 9 self-assessment, 3}
+
+\begin{center}\footnotesize
+\begin{tabularx}{\textwidth}{@{}L L L L L@{}}
+\toprule
+& \textbf{NPP} & \textbf{HLP} & \textbf{PIP} & \textbf{PCP} \\
+\midrule
+the priority rises & to the maximum, at the lock & to the ceiling, at the lock & to that of the blocked task, when it blocks & like PIP, with a test at the lock \\
+stops tasks that do not use the resource & all & up to the ceiling & push-through only & push-through only \\
+how many times a job is blocked & once & once & \textbf{more than once} & once \\
+deadlock possible & no & no & \textbf{yes} & no \\
+must know the ceilings & no & yes & no & yes \\
+$B$ & the longest of all & the longest that can block & the smaller of two sums & like HLP \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{itemize}
+\item \textbf{NPP} is the simplest and is fine with short sections: disabling preemption is enough.
+\item \textbf{HLP and PCP} have the same $B$, but HLP is much easier to implement. Common cost: you must know in advance \textbf{who uses what}.
+\item \textbf{PIP} asks nothing of the programmer: this is why it is the most used in kernels, and the one of the \textbf{FreeRTOS mutexes}.
+\end{itemize}
+
+\section{Computing the blocking time}
+\srcnote{week 9 notes, ``The method, by hand''; week 9 self-assessment, 4; \texttt{synchronization.md}, Part D}
+
+\begin{rulebox}[Method for $B_i$]
+\begin{enumerate}
+\item Compute the \textbf{ceilings}.
+\item List the critical sections of the tasks with \textbf{lower} priority than $i$.
+\item Keep only those on a resource with \textbf{ceiling $\ge$ priority of $i$}. (NPP: keep them \textbf{all}.)
+\item Apply the rule:
+\begin{itemize}
+\item \textbf{NPP, HLP, PCP}: the \textbf{longest one}.
+\item \textbf{PIP}: the \textbf{smaller} of the \emph{sum per task} (the longest one of each task) and the \emph{sum per resource} (the longest one on each resource).
+\end{itemize}
+\end{enumerate}
+The \textbf{lowest task always has $B = 0$}. Sections count in full, and a nested one is not added to the one that contains it. Without a protocol: \cc{unbounded}, if a section can block it.
+\end{rulebox}
+\compactfig[1]{w9-blocking-method.png}{The method on the example with two resources. The only difference is $B_B$: 5 with PIP, 3 with PCP and HLP.}
+\begin{pitfallbox}
+\begin{itemize}
+\item Even a task that \textbf{uses no resources} can have $B > 0$, if its priority is below a ceiling (push-through).
+\item With PIP the two sums can be \textbf{different}: C has \cc{S for 2} and \cc{Q for 1}. Per task: 2 (C is a single task). Per resource: $2 + 1 = 3$. The answer is \textbf{2}.
+\item With \textbf{a single resource} PIP has no chained blocking: the sum per resource is a single section.
+\item $B$ is a \textbf{bound}: in a given schedule the task may wait less.
+\end{itemize}
+\end{pitfallbox}
+
+\section{Response-time analysis with blocking}
+\srcnote{week 9 notes, ``Response-time analysis with blocking''; week 9 self-assessment, 7}
+
+\[ R_i = C_i + B_i + \sum_{j \in hp(i)} \left\lceil \frac{R_i}{T_j} \right\rceil C_j \qquad\text{starting from } R_i^{(0)} = C_i + B_i \]
+As in week 6: stop at a fixed point (two equal values) or when $R > D$. Example with two resources, periods A 8, B 10, C 20, D 40, \textbf{PCP} ($B$ = 3, 3, 2, 0):
+\begin{align*}
+R_A &= 2 + 3 = 5 \le 8 \\
+R_B &:\ 5 \to 5 + \ceil{5/8} 2 = 7 \to 7 \le 10 \\
+R_C &:\ 6 \to 6 + 2 + 2 = 10 \to 6 + 4 + 2 = 12 \to 6 + 4 + 4 = 14 \to 14 \le 20 \\
+R_D &:\ 3 \to 3 + 2 + 2 + 4 = 11 \to 3 + 4 + 4 + 4 = 15 \to 15 \le 40
+\end{align*}
+With \textbf{PIP} $B_B = 5$: $R_B:\ 7 \to 7 + 2 = 9 \to 7 + \ceil{9/8} 2 = 11 > 10$. The analysis \textbf{cannot guarantee} B. The protocol changes the result.
+\begin{pitfallbox}
+``Not guaranteed'' does not mean that the deadline is really missed: in the run with all releases at 0 nobody misses it, and this is why \cc{schedsim} can print \cc{R\_B=11} together with \cc{feasible=yes}. The analysis covers the \textbf{worst case}, the schedule is just one case.
+\end{pitfallbox}
+
+\section{Mars Pathfinder, 1997}
+\srcnote{week 9 notes, ``A real case: Mars Pathfinder, 1997''; week 9 self-assessment, 8}
+
+The lander kept resetting itself. \textbf{H}: the data-bus task, with a mutex. \textbf{L}: the weather task, which took the same mutex for a short time. \textbf{M}: a long communication task, which did not use the mutex. M preempted L while it held the mutex, H missed its deadline and the \textbf{watchdog} reset the system. The mutex had the priority-inheritance option, but it was \textbf{switched off}: the fix, uploaded from Earth, was to switch it on. \textbf{Lesson}: not all synchronization mechanisms have inheritance, and the choice is yours.
+
+\section{Theory and measurement: time in QEMU}
+\srcnote{week 9 notes, Unit 2; week 9 self-assessment, 9--12}
+
+QEMU is not time-accurate: by default the emulated clock \textbf{follows that of your computer}, so a loop lasts almost zero ticks and the trace changes at every run. With \cc{-icount shift=3,align=off,sleep=off}:
+\begin{itemize}
+\item QEMU \textbf{counts the instructions}, and the clock advances only with them: $2^{\text{shift}} = 2^3 = 8$~ns each. A 10~ms tick = $10\,000\,000 / 8 = \mathbf{1\,250\,000}$ instructions.
+\item \cc{align=off}: it does not slow down to follow the computer. \cc{sleep=off}: when everybody sleeps it jumps to the next event.
+\end{itemize}
+Time is \textbf{repeatable, not realistic}: no caches, wait states or bus contention, and at 25~MHz a real cycle lasts 40~ns. On the hardware you must measure anyway.
+
+\textbf{\cc{work\_ticks(n)}} simulates $n$ ticks of CPU with a \textbf{counted loop}: 7 instructions per iteration, so $1\,250\,000 / 7 \approx 178\,571$ iterations per tick (178\,600 in the code, slightly more, so that the job ends just \emph{after} its tick). It holds only with this \cc{shift} and with \cc{-O0}.
+\begin{pitfallbox}[Why a counted loop and not the tick counter?]
+A loop that looks at \cc{xTaskGetTickCount()} also counts the time in which the task is \textbf{preempted}. C has C = 3, starts at 3, is preempted by A at 4: it would finish at 6 with only 2 ticks of CPU. The counted loop stops together with the task.
+\end{pitfallbox}
+
+\textbf{A periodic task that notices its missed deadlines}:
+\begin{ccode}
+static void vPeriodic(void *pvParameters) {
+    periodic_t *me = (periodic_t *)pvParameters;    /* cast to the real type */
+    TickType_t last = 0;                            /* release of the job */
+    for (;;) {
+        work_ticks(me->c);
+        if (xTaskDelayUntil(&last, me->t) == pdFALSE)     /* already late */
+            report_miss(me->name, (uint32_t)last);
+    }
+}
+\end{ccode}
+\begin{itemize}
+\item \textbf{\cc{pdFALSE}}: the next release is already in the past, so it did not sleep. After the call \cc{last} is the next release, that is, \textbf{the deadline of the job that has just finished}.
+\item \cc{report\_miss} \textbf{only saves}: printing there would change the times we want to measure. A separate task prints, at the end.
+\item \cc{vTaskDelay(T)} is the typical exam mistake: it counts from now, and the period drifts (week 7).
+\end{itemize}
+\textbf{Result}: A(1,4), B(2,6), C(3,12) give \str{ABBCACBBAC..} on paper, with \cc{schedsim} and in FreeRTOS. With C = 6 (\cc{DEMO=overload}) C has only 5 ticks before 12, the sixth one is slot 15: the tool says it ends at 16, FreeRTOS 17. \textbf{Neither is wrong}: the real job has a short tail after its sixth tick, and at 16 A preempts it.
+
+\section{Inversion in FreeRTOS}
+\srcnote{week 9 notes, ``Try it: three tasks and one resource'' -- ``Priority inheritance in FreeRTOS''; code \texttt{apps/inversion.c}; week 9 self-assessment, 13}
+
+L (1) holds the resource for 4 ticks from 0; H (3) wants it at tick 1 for 2 ticks; M (2) works for 6 ticks from 2, without the resource.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l c L@{}}
+\toprule
+\textbf{build} & \textbf{schedule} & \textbf{L prints} & \\
+\midrule
+binary semaphore & \str{LLMMMMMMLLHH} & 1 & \textbf{no inheritance}: H runs last \\
+\cc{DEMO=mutex} & \str{LLLLHHMMMMMM} & 3 & PIP inside the take, it rises when H \textbf{blocks} (tick 1) \\
+\cc{DEMO=hlp} & \str{LLLLHHMMMMMM} & 3 & done by hand, it rises \textbf{at the lock} (tick 0) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{ccode}
+static void lock_resource(void) {
+    vTaskPrioritySet(NULL, CEILING);           /* NULL = the calling task */
+    xSemaphoreTake(xLock, portMAX_DELAY);
+}
+static void unlock_resource(UBaseType_t prio) {
+    xSemaphoreGive(xLock);
+    vTaskPrioritySet(NULL, prio);              /* restoring it is your job */
+}
+\end{ccode}
+\textbf{Why the take even with HLP?} A task with priority equal to the ceiling can still run (time slicing), and if L blocks inside the section anyone can run.
+\begin{rulebox}[Inheritance in FreeRTOS]
+\begin{itemize}
+\item \textbf{Only mutexes} have it: they know their owner. Mutex to \textbf{protect data}, binary semaphore to \textbf{signal}.
+\item \textbf{No ceiling protocol}: neither HLP nor PCP. So \textbf{deadlock is still possible}.
+\item It is \textbf{simplified}: a task that holds several mutexes keeps the inherited priority until it has given them \textbf{all} back.
+\item To read and change priorities you need \cc{INCLUDE\_uxTaskPriorityGet} and \cc{INCLUDE\_vTaskPrioritySet} set to 1.
+\end{itemize}
+\end{rulebox}
+
+\section{Task notifications and event groups}
+\srcnote{week 9 notes, ``Task notifications'', ``Event groups'', ``Which one to use''; week 9 self-assessment, 14}
+
+\textbf{Task notification}: every task already has a \textbf{counter} in the kernel, usable as a semaphore without creating objects. Light and fast, but with \textbf{a single receiver}, which the sender must know.
+\begin{ccode}
+xTaskNotifyGive(xWorker);                              /* counter + 1 */
+uint32_t n = ulTaskNotifyTake(pdTRUE, portMAX_DELAY);  /* BLOCKED until > 0 */
+\end{ccode}
+\cc{pdTRUE}: takes everything and clears it. \cc{pdFALSE}: takes one, like a counting semaphore. It returns the value \textbf{before} the change. If the sender, more urgent, gives twice in a row, the worker wakes \textbf{once} with \cc{n} = 2. \cc{xWorker} is the handle written by the last parameter of \cc{xTaskCreate} (\cc{\&xWorker}).
+
+\textbf{Event group}: a set of \textbf{bits with a name}. A task can wait for more than one.
+\begin{ccode}
+xEvents = xEventGroupCreate();
+xEventGroupSetBits(xEvents, BIT_S1);                   /* S1: "done" */
+xEventGroupWaitBits(xEvents, BIT_S1 | BIT_S2,
+                    pdTRUE,                            /* clear the bits */
+                    pdTRUE,                            /* I want them all */
+                    portMAX_DELAY);
+\end{ccode}
+With the fourth parameter \cc{pdFALSE} any one of them is enough. A bit already at 1 does not change: it \textbf{does not count} the events. With S1 every 10 ticks and S2 every 30, W wakes at 30. With 32-bit ticks the usable bits are 24.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}L l L@{}}
+\toprule
+\textbf{I want to} & \textbf{I use} & \textbf{why} \\
+\midrule
+protect shared data & \textbf{mutex} & owner and inheritance \\
+notify a known task & \textbf{task notification} & the lightest \\
+notify any task, or count & \textbf{semaphore} & anyone can wait \\
+wait for several different events & \textbf{event group} & the bits have a name \\
+pass data & \textbf{queue} & it copies, and blocks if it is full \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{True or false}
+\begin{truefalse}
+1 & A task that waits for a more urgent one is blocked. & \textbf{False}: it is preempted. \\
+2 & A good protocol removes every priority inversion. & \textbf{False}: it bounds it. \\
+3 & With NPP a task that uses no resources can be blocked. & \textbf{True}. \\
+4 & With HLP the priority rises when somebody blocks. & \textbf{False}: it rises at once, at the lock. \\
+5 & The ceiling is the highest priority in the system. & \textbf{False}: among the tasks that \textbf{use} the resource. \\
+6 & PIP prevents deadlock. & \textbf{False}: only NPP, HLP and PCP do. \\
+7 & With PCP a free resource can be denied. & \textbf{True}: it is the ceiling test. \\
+8 & HLP and PCP have the same blocking times. & \textbf{True}. \\
+9 & The lowest task can have $B > 0$. & \textbf{False}: nobody is below it. \\
+10 & With a single resource PIP and PCP give the same schedule. & \textbf{True}. \\
+11 & A FreeRTOS binary semaphore has inheritance. & \textbf{False}: only the mutex. \\
+12 & In FreeRTOS the priority goes back down as soon as the contended mutex is released. & \textbf{False}: when you have given them all back. \\
+13 & \cc{-icount} makes QEMU faithful to the hardware. & \textbf{False}: repeatable, not realistic. \\
+14 & An event group counts how many times an event arrives. & \textbf{False}: a bit is 0 or 1. \\
+15 & A notification can replace a mutex. & \textbf{False}: no owner and no inheritance. \\
+\end{truefalse}
+
+\section{Open questions}
+\qa{1. What is priority inversion, and when is it unbounded?}{A high-priority task waits for a lower-priority task that holds a resource. It is unbounded when medium-priority tasks, which do not use the resource, can preempt the holder: each of them adds its whole execution time to the wait.}
+\qa{2. What is the difference between a blocked and a preempted task?}{A preempted task waits for a higher-priority task, which is the normal effect of priorities. A blocked task waits for a lower-priority task because of a resource.}
+\qa{3. Compare HLP and PIP.}{HLP raises the holder to the ceiling as soon as it locks, even if nobody is waiting. PIP raises it only when a higher-priority task blocks, to the priority of that task. HLP needs to know the ceilings; it blocks a job at most once and prevents deadlock. PIP needs no declaration, but it allows chained blocking and deadlock.}
+\qa{4. What is chained blocking? How does PCP avoid it?}{Under PIP one job can be blocked by several critical sections of lower-priority tasks, one after the other. Under PCP a task can lock a resource only if its priority is higher than the ceilings of all resources held by others, so two such sections cannot both be open.}
+\qa{5. Why does PCP prevent deadlock?}{While a task holds a resource, any other task that may also use it has a priority not higher than its ceiling, so its first lock is denied. It cannot hold one resource while waiting for the other, and the cycle cannot start.}
+\qa{6. How does blocking enter the response-time analysis?}{A term \(B_i\) is added: the longest time the task can wait for critical sections of lower-priority tasks. \(R_i = C_i + B_i\) plus the interference of the higher-priority tasks, iterated to a fixed point.}
+\qa{7. What happened to Mars Pathfinder?}{A high-priority task needed a mutex held by a low-priority task, which was preempted by a long medium-priority task. The high-priority task missed its deadline and the watchdog reset the system. The fix was to turn on priority inheritance in the mutex.}
+\qa{8. Which protocol do FreeRTOS mutexes use, and what are its limits?}{A simplified priority inheritance. A task that holds several mutexes keeps the inherited priority until it has released all of them, and deadlock is still possible because there is no ceiling protocol.}
+\qa{9. When do you use a task notification, a semaphore or an event group?}{A notification to wake one known task at the lowest cost. A semaphore when any task may wait or events must be counted. An event group when a task waits for several different events.}
+
+\section{Exercises}
+Do them on paper. For each set: ceilings, $B$, then RTA or schedule.
+
+\exer{1. Three different schedules}{\dimmed{added by me}, checked with schedsim}
+\set{A a=3 C=2 prio=4 S from 0 for 1 \quad B a=4 C=2 prio=3}
+\set{C a=2 C=1 prio=2 \quad D a=0 C=5 prio=1 S from 1 for 3}
+Schedule without a protocol, with NPP, HLP, PIP and PCP. How long does A wait for S in each one?
+
+\exer{2. One resource}{\texttt{synchronization.md}, ex 19}
+\set{A a=3 C=3 prio=3 S from 1 for 1 \quad B a=4 C=3 prio=2 \quad C a=0 C=6 prio=1 S from 1 for 4}
+Schedule with every protocol and blocking times. How long does A really wait, and why less than $B_A$?
+
+\exer{3. The PCP test}{\texttt{synchronization.md}, ex 24}
+\set{A a=5 C=3 prio=3 S from 1 for 1 \quad B a=2 C=3 prio=2 Q from 0 for 2}
+\set{C a=0 C=8 prio=1 S from 1 for 6}
+Schedule with PIP and with PCP. What happens at tick 2 with PCP?
+
+\exer{4. Blocking time and RTA}{\texttt{synchronization.md}, ex 21}
+\set{A C=2 T=10 S for 1 \quad B C=3 T=20 Q for 1 \quad C C=4 T=40 S for 2 \quad D C=5 T=80 Q for 3}
+$B$ with the four protocols; $R$ with PCP and with PIP.
+
+\exer{5. Two sections in the same task}{\texttt{synchronization.md}, ex 22}
+\set{A C=3 T=12 S for 1, Q for 1 \quad B C=4 T=20 Q for 2 \quad C C=6 T=40 S for 3}
+$B$ and $R$ with PCP and with PIP. How can A be blocked twice?
+
+\exer{6. The two sums}{\texttt{synchronization.md}, ex 23}
+\set{A C=2 T=10 S for 1 \quad B C=2 T=20 S for 2 \quad C C=3 T=40 S for 3}
+$B_A$ with PIP: the two sums. Why does the smaller one hold?
+
+\exer{7. Which protocol?}{\texttt{synchronization.md}, ex 25}
+\set{A C=1 T=3 \quad B C=1 T=6 S for 1 \quad C C=4 T=24 S for 3}
+$B$ and $R$ with NPP and with HLP. Can NPP be used?
+
+\subsection*{Solutions}
+\soln{1}{None \str{DDCDBBDAAD}: A is blocked from 3 to 7 (\textbf{4}, 2 of them because of B). NPP and HLP \str{DDDDAABBCD}: A waits \textbf{1} (3--4). PIP and PCP \str{DDCDDAABBD}: \textbf{2} (3--5). HLP does better than PIP because D rises to the ceiling already at 1, so C (2) does not preempt it in slot 2. $B_A = B_B = B_C = 3$.}
+\soln{2}{None \str{CCCABBBCCAAC}; NPP and HLP \str{CCCCCAAABBBC}; PIP and PCP \str{CCCACCAABBBC}. $B_A = B_B = 4$, $B_C = 0$ with all of them. A waits 2 slots, because when it asks for S C has already done part of the section; $B_A$ is the worst case.}
+\soln{3}{PIP \str{CCBBBACCCCCAAC}: A waits for S from 6 to 11. PCP \str{CCCCCACCAABBBC}: at 2 B wants Q, which is free, but C holds S with ceiling 3 and $2 > 3$ is false: B blocked, C inherits 2. At 5 A (3) arrives, preempts C, and waits for S only from 6 to 8.}
+\soln{4}{Ceilings: S = A, Q = B.}
+\begin{center}\small
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+& $B_A$ & $B_B$ & $B_C$ & $B_D$ & $R_A$ & $R_B$ & $R_C$ & $R_D$ \\
+\midrule
+NPP & 3 & 3 & 3 & 0 & 5 & 8 & 14 & 16 \\
+HLP, PCP & 2 & 3 & 3 & 0 & 4 & 8 & 14 & 16 \\
+PIP & 2 & \textbf{5} & 3 & 0 & 4 & \textbf{10} & 14 & 16 \\
+\bottomrule
+\end{tabular}
+\end{center}
+With PIP B pays C on S (2, push-through) and D on Q (3). $R_B$ with PIP: $8 \to 8 + 2 = 10 \to 10$. $R_C$: $7 \to 12 \to 14 \to 14$. $R_D$: $5 \to 14 \to 16 \to 16$.\par
+\soln{5}{Ceiling of S and Q = A. PCP: $B$ = 3, 3, 0 and $R$ = 6, 10, 16. PIP: $B_A = 2 + 3 = 5$ (B on Q, C on S), $R_A = 8$, the rest is the same. C takes S, B preempts it and takes Q; A blocks on S, then on Q.}
+\soln{6}{Per task: $2 + 3 = 5$. Per resource: $\max(2, 3) = 3$. $B_A = \mathbf{3}$: when A wants S, \textbf{only one} task holds it. $B_B = 3$, $B_C = 0$; $R$ = 5, 7, 7.}
+\soln{7}{NPP: $B_A = 3$, $R_A = 4 > 3$: A \textbf{is not guaranteed}. HLP: ceiling of S = B, so $B_A = 0$, $R_A = 1$; $B_B = 3$, $R_B$: $4 \to 6 \to 6 \le 6$; $R_C$: $4 \to 7 \to 9 \to 9$. HLP is the simplest one that works.}
+
+\begin{reviewsheet}
+\fsec{Definitions}
+preempted, blocked & waits for a \textbf{more} urgent task; waits for a \textbf{less} urgent one, because of a resource \\
+unbounded inversion & the medium tasks preempt the holder of the resource: each one adds its $C$ \\
+ceiling & the highest priority among the tasks that use the resource \\
+\fseg{Protocols}
+NPP & the holder is never preempted: tasks that have nothing to do with it pay too \\
+HLP & at the lock it rises \textbf{at once} to the ceiling \\
+PIP & inherits when another task \textbf{blocks}. Chained blocking and deadlock possible \\
+PCP & PIP + lock only if priority $>$ ceiling of all the resources held by \textbf{others} \\
+a single resource & PIP = PCP \\
+\fseg{Blocking time}
+which sections & those of the \textbf{lower} tasks, on resources with ceiling $\ge$ my priority (NPP: all) \\
+NPP, HLP, PCP & the longest one \\
+PIP & min(sum of the longest per task, sum of the longest per resource) \\
+the lowest one & $B = 0$ \\
+RTA & $R_i = C_i + B_i + \sum_{hp(i)} \lceil R_i/T_j \rceil\, C_j$, starting from $C_i + B_i$ \\
+\fseg{FreeRTOS and QEMU}
+inheritance & \textbf{mutexes} only (simplified PIP: it goes back down when you have given them all back). No ceiling \\
+\cc{xTaskDelayUntil} & returns \cc{pdFALSE} if the release is already past: missed deadline \\
+notification & counter in the task: a single, known receiver. \cc{pdTRUE} clears, \cc{pdFALSE} takes one \\
+event group & bits with a name, wait for all or for any; it does not count \\
+\cc{-icount shift=3} & 8 ns per instruction: repeatable, not realistic \\
+\end{reviewsheet}
+\end{compact}

@@ -1,0 +1,690 @@
+\begin{compact}{3}
+\chapter{Devices, interrupts and system calls}
+
+Three steps: talk to a device by reading its registers (polling), be told when it is ready (interrupts), and put everything behind a boundary that the application crosses only with \cc{svc}. At the end every layer between the application's \cc{printf} and the serial port has a name and a file.
+
+\section{The board and its devices}
+\srcnote{week 3 notes, Unit 1, ``CMSDK and CMSIS'' ... ``DMA''; prof's lecture-notes week 3, Unit 1; week 3 self-assessment, Unit 1, 1, 2 and 9}
+
+\begin{itemize}
+\item \textbf{CMSDK} (Cortex-M System Design Kit) is \textbf{hardware}: ready-made blocks (UART, timer, GPIO, watchdog) that the designer puts next to the CPU. The registers are the same on every chip that uses them.
+\item \textbf{CMSIS} (Cortex Microcontroller Software Interface Standard) is \textbf{software}: standard names and functions in C (\cc{UART0->DATA}, \cc{NVIC\_EnableIRQ()}).
+\end{itemize}
+Our \cc{include/cmsdk.h} describes CMSDK hardware with CMSIS-\emph{style} names, but it is written by hand: no vendor library.
+
+Everything runs at \textbf{25 MHz}: baud rates and timer periods are computed from this.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\textbf{address} & \textbf{device} & \textbf{interrupt} \\
+\midrule
+\cc{0x40000000}, \cc{0x40001000} & TIMER0, TIMER1 & IRQ 8, IRQ 9 \\
+\cc{0x40002000} & dual timer & IRQ 10 \\
+\cc{0x40004000} & \textbf{UART0} (\cc{0x5000} UART1, \cc{0x6000} UART2) & \textbf{IRQ 0} = RX, \textbf{IRQ 1} = TX \\
+\cc{0x40008000} & watchdog & NMI, not an IRQ \\
+\cc{0x40010000}... & GPIO0... & (dummy in QEMU) \\
+\cc{0x40028000} & FPGAIO (LEDs and buttons) & \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Two buses.} \textbf{AHB}: fast, for RAM, code and GPIO. \textbf{APB}: slow and low-power, for UART, timers and watchdog. A \emph{bridge} connects them. For the software nothing changes, a register is just an address; an APB access costs a few more cycles. SysTick and NVIC, instead, are \textbf{inside} the CPU and exist on every Cortex-M.
+
+\subsection*{QEMU: a register that does not respond}
+You write a value and read back a different one, but the program does not fault. With \cc{make run-trace} (option \cc{-d unimp}) you can tell three cases apart:
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+\textbf{address} & \textbf{what happens} & \textbf{QEMU log} \\
+\midrule
+real device (UART0) & works & \textbf{nothing}: the error is in your code \\
+placeholder (GPIO0) & writes ignored, reads return 0 & \cc{cmsdk-ahb-gpio: unimplemented device} \\
+empty (\cc{0x40080000}) & same & a region, \cc{RESERVED 4} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\cc{info mtree -f} in the QEMU monitor lists the map: \cc{prio 0} = real model, \cc{prio -1000} = placeholder.
+
+\subsection*{I/O interfaces}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L l@{}}
+\toprule
+\textbf{name} & \textbf{wires} & \textbf{how it works} & \textbf{use} \\
+\midrule
+GPIO & 1 per pin & input (read it) or output (write 0 or 1) & LEDs, buttons \\
+UART & TX, RX & \textbf{asynchronous}: no shared clock, the two sides agree on the baud rate & console \\
+SPI & CLK, MOSI, MISO, CS & synchronous; the chip select picks the device & Flash, display \\
+I2C & CLK, DATA & synchronous, shared bus, \textbf{7-bit addresses} & sensors \\
+ADC / DAC & 1 per channel & voltage $\to$ number, number $\to$ voltage & temperature, audio \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{DMA} (Direct Memory Access): a device that copies data on its own. You give it source, destination and number of bytes; the CPU does something else and gets an interrupt at the end. Costs: the CPU and the DMA \textbf{share the bus}, and the buffer must not be touched while the DMA is using it. This board does not have one.
+
+\section{Memory-mapped I/O}
+\srcnote{week 3 notes, ``Memory-Mapped I/O'', ``The volatile Keyword'', ``The Dangers of Read-Modify-Write''; week 3 self-assessment, Unit 1, 2--4}
+
+Every register has a fixed address and is used with normal loads and stores. In the code a \textbf{struct} is overlaid on the registers:
+\begin{ccode}
+typedef struct {
+    volatile uint32_t DATA;       /* 0x00 read: received; write: send */
+    volatile uint32_t STATE;      /* 0x04 */
+    volatile uint32_t CTRL;       /* 0x08 */
+    volatile uint32_t INTSTATUS;  /* 0x0C write 1 to clear */
+    volatile uint32_t BAUDDIV;    /* 0x10 */
+} CMSDK_UART_TypeDef;
+#define CMSDK_UART0 ((CMSDK_UART_TypeDef *) 0x40004000UL)
+\end{ccode}
+\cc{CMSDK\_UART0} is not a variable but an address with a type. Each field is 4 bytes after the previous one: \cc{CMSDK\_UART0->CTRL} is address \cc{0x40004008}, \cc{CMSDK\_UART2->BAUDDIV} is \cc{0x40006010}. A \cc{\_Static\_assert} with \cc{offsetof} turns a layout error into a compile error.
+
+\begin{rulebox}[A register is not RAM]
+\begin{itemize}
+\item \textbf{reading} can have an effect: reading \cc{DATA} removes the received byte;
+\item \textbf{writing} can start an action: writing \cc{DATA} sends;
+\item the value can \textbf{change on its own}: \cc{RXBF} becomes 1 when a byte arrives;
+\item what you read back can be \textbf{different} from what you wrote.
+\end{itemize}
+This is why every access goes through \cc{volatile}.
+\end{rulebox}
+
+\subsection*{\texttt{volatile} at \texttt{-O2}}
+\begin{ccode}
+while (UART0_STATE & UART_STATE_TXBF) { }     /* wait until there is space */
+\end{ccode}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}L L@{}}
+\toprule
+\textbf{without \cc{volatile}} & \textbf{with \cc{volatile}} \\
+\midrule
+a single \cc{ldr}, then \cc{c: b.n c}: if the bit was 1, an \textbf{infinite loop} that never reads again & the branch goes back to the \cc{ldr}: it reads \cc{STATE} again on every iteration \\
+\bottomrule
+\end{tabularx}
+\end{center}
+At \cc{-O0} (the level used in the course) even the wrong version reads again: the bug \textbf{stays hidden} until someone turns optimisation on. \cc{volatile} makes nothing atomic and does not protect shared data.
+
+\subsection*{The pitfalls of read-modify-write}
+\cc{REG |= bit} is \textbf{three} operations: read, modify, write.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+\textbf{problem} & \textbf{what happens} & \textbf{fix} \\
+\midrule
+interrupt in the middle & the handler changes the register, then your write puts the old value back & critical section, or SET/CLEAR registers \\
+\textbf{W1C} register & writing 1 \textbf{clears}: you read all the active flags back and clear them all & \cc{=} with only the bit you want \\
+read $\ne$ write & you write back bits that mean something else & follow the manual \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{rulebox}[A W1C example you must be able to explain]
+\cc{INTSTATUS} is \cc{0b0011}: TX and RX pending. \cc{INTSTATUS |= 1} reads \cc{0011}, ORs it with \cc{0001} and writes \cc{0011}: it \textbf{also clears RX}, an event that was never handled. Correct: \cc{CMSDK\_UART0->INTSTATUS = UART\_INT\_TX;}
+\end{rulebox}
+The \textbf{SET/CLEAR} registers (\cc{OUTENABLESET}, \cc{ISER}, \cc{ICER}) only act on the bits written as 1: a plain \cc{=} is enough. Always write \cc{1u <{}< n}: a signed \cc{1 <{}< 31} is undefined behaviour.
+
+\section{The polled UART driver}
+\srcnote{week 3 notes, ``The Device Protocol and the Driver Concept'', ``Implementing the Device Driver''; week 3 self-assessment, Unit 1, 5--6}
+
+A \textbf{device driver} is the code that knows the registers and the protocol of \textbf{one} device and offers functions with a meaning (\cc{uart\_putc}). Its users include \cc{drivers/uart.h}, never \cc{cmsdk.h}. If the UART changes, only the driver is replaced.
+
+\begin{rulebox}[The protocol: five steps in this order]
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+1. \textbf{configure} & \cc{BAUDDIV} & clock / baud rate, minimum 16 \\
+2. \textbf{enable} & \cc{CTRL} & \cc{TXEN} (bit 0), \cc{RXEN} (bit 1) \\
+3. \textbf{check the status} & \cc{STATE} & \cc{TXBF} (bit 0) = 0: I can write; \cc{RXBF} (bit 1) = 1: I can read \\
+4. \textbf{move the data} & \cc{DATA} & \\
+5. \textbf{acknowledge} & \cc{INTSTATUS} & W1C \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\end{rulebox}
+Other bits: \cc{CTRL} 2 and 3 are \cc{TXIRQEN} and \cc{RXIRQEN}; \cc{STATE} 2 and 3 are the overruns \cc{TXOR} and \cc{RXOR}, that is, a lost byte. The UART has \textbf{only one slot per direction}: writing with \cc{TXBF} = 1 loses the byte.
+
+\textbf{Baud rate}: $25\,000\,000 / 115\,200 = 217.01$, so \cc{BAUDDIV} = 217. QEMU ignores the speed and the code writes 16, the legal minimum.
+
+\begin{ccode}
+void uart_init(void) {
+    CMSDK_UART0->BAUDDIV = 16;                            /* configure */
+    CMSDK_UART0->CTRL = UART_CTRL_TXEN | UART_CTRL_RXEN;  /* enable */
+}
+void uart_putc_polled(char c) {
+    while (CMSDK_UART0->STATE & UART_STATE_TXBF) { }      /* wait for space */
+    CMSDK_UART0->DATA = (uint32_t)(unsigned char)c;       /* send */
+}
+int uart_getc_polled(void) {                              /* never waits */
+    if ((CMSDK_UART0->STATE & UART_STATE_RXBF) == 0) return -1;
+    return (int)(CMSDK_UART0->DATA & 0xFF);
+}
+\end{ccode}
+\begin{itemize}
+\item \textbf{Double cast}: if \cc{char} is signed, \cc{0xE9} becomes \cc{0xFFFFFFE9}. Going through \cc{unsigned char} it stays \cc{0x000000E9}.
+\item \cc{getc} returns \cc{-1} instead of waiting: the caller keeps control.
+\item Without \cc{uart\_init} \textbf{nothing} is printed: after reset \cc{CTRL} is 0 and the UART drops every byte (visible only with \cc{-d guest\_errors}).
+\end{itemize}
+
+A larger system describes every device with a \textbf{struct of function pointers} (\cc{init}, \cc{read}, \cc{write}): the generic code calls \cc{dev->write(c)} without knowing which device it is. In Linux it is \cc{struct file\_operations}.
+
+\needspace{20\baselineskip}
+\section{\texttt{kprintf} and faults that speak}
+\srcnote{week 3 notes, ``Variadic Functions'', ``The Kernel Print Function'', ``Fault Handlers That Print''; week 3 self-assessment, Unit 1, 7--8}
+
+\subsection*{Variadic functions}
+\cc{void kprintf(const char *fmt, ...)} takes any number of arguments. \cc{<stdarg.h>} gives you a cursor:
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+\cc{va\_list ap} & the cursor \\
+\cc{va\_start(ap, fmt)} & puts it right after the last fixed argument \\
+\cc{va\_arg(ap, int)} & reads a value of that type and advances \\
+\cc{va\_end(ap)} & closes it (required by the standard) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+The function \textbf{does not know} how many arguments it received or their types: only the format string says so. If they do not match, the behaviour is undefined. The \cc{...} arguments are promoted: a \cc{char} arrives as an \cc{int}, so \cc{\%c} uses \cc{va\_arg(ap, int)}.
+
+\subsection*{Separating what to print from where}
+\begin{ccode}
+void vformat(void (*out)(char c, void *ctx), void *ctx,
+             const char *fmt, va_list ap);
+
+static void kprintf_out(char c, void *ctx) { (void)ctx; uart_putc_polled(c); }
+
+void kprintf(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vformat(kprintf_out, 0, fmt, ap);
+    va_end(ap);
+}
+\end{ccode}
+\cc{vformat} scans the format and calls \cc{out(c, ctx)} for every character. \cc{out} is the destination; \cc{ctx} is an \textbf{opaque} pointer that \cc{vformat} passes on without looking at it. A different destination only needs a different \cc{out}.
+
+Conversions: \cc{\%c \%s \%d \%u \%x \%\%}. \cc{\%x} is lowercase and without \cc{0x}. An unknown letter is printed as it is (\cc{\%q}) and \textbf{does not consume} an argument.
+
+\textbf{Why \cc{0u - (uint32\_t)v} and not \cc{-v}} in \cc{\%d}: \cc{INT\_MIN} ($-2\,147\,483\,648$) has no positive opposite, so \cc{-v} overflows, which is undefined behaviour. Unsigned subtraction is always defined and gives $2\,147\,483\,648$.
+
+\subsection*{Why a fault can be printed}
+\cc{kprintf} is \textbf{polled}: it uses no interrupts, no buffer and no \cc{svc}, so it works everywhere, even inside \cc{HardFault\_Handler}.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\cc{CFSR} & \cc{0xE000ED28} & cause of a MemManage, BusFault, UsageFault. Bit 25 \cc{DIVBYZERO}: \cc{CFSR=0x2000000} \\
+\cc{HFSR} & \cc{0xE000ED2C} & cause of a HardFault. Bit 30 \cc{FORCED}: a fault was \textbf{escalated}, \cc{HFSR=0x40000000} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Polling versus interrupts}
+\srcnote{week 3 notes, ``Polling versus Interrupts''; prof's lecture-notes week 3, Unit 2}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{polling} & \textbf{interrupt} \\
+\midrule
+CPU & wasted in a loop & free, or asleep with \cc{wfi} \\
+latency & up to one loop iteration & exception entry, about \textbf{12 cycles}, if nothing more urgent is running \\
+complexity & one loop & handler, shared data, priorities \\
+when to use it & very short waits, fault code & everything else \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{The cost of polling}: one byte on the UART is 10 bits (start, 8 data, stop). At 115\,200 baud it takes 87~$\mu$s, that is, about \textbf{2170 cycles} at 25 MHz thrown away for every character.
+
+\section{AAPCS: who saves which registers}
+\srcnote{week 3 notes, ``The AAPCS: How C Calls Functions''; week 3 self-assessment, Unit 2, 1}
+
+\begin{rulebox}[Calling convention]
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\cc{r0}--\cc{r3} & \textbf{caller-saved} & first 4 arguments; \cc{r0} = return value \\
+\cc{r12} & \textbf{caller-saved} & scratch \\
+\cc{r4}--\cc{r11} & \textbf{callee-saved} & whoever uses them saves them (\cc{push}) and restores them (\cc{pop}) \\
+\cc{lr} & caller-saved & \cc{bl} overwrites it: a function that calls another one saves it first \\
+\cc{sp} & & multiple of 8 at every function boundary \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\end{rulebox}
+\begin{ccode}
+int f(int a, int b) { int t = g(a); return t + b; }
+\end{ccode}
+\cc{a} is in \cc{r0}, \cc{b} in \cc{r1}. \cc{g} may overwrite \cc{r1}, so \cc{f} moves \cc{b} to \cc{r4}, which \cc{g} promises to preserve. But \cc{r4} belongs to the caller of \cc{f}: hence \cc{push \{r4, lr\}} at the start and \cc{pop \{r4, pc\}} at the end.
+
+\section{What the hardware does in an exception}
+\srcnote{week 3 notes, ``ARM Exception Entry and Return Mechanics''; week 3 self-assessment, Unit 2, 2--3}
+
+\begin{rulebox}[Entry: three automatic actions]
+\begin{enumerate}
+\item It pushes \textbf{8 words} on the current stack: the \textbf{exception frame}.
+\item It writes the special value \textbf{\cc{EXC\_RETURN}} into \cc{lr}.
+\item It reads the handler address from the vector table and branches to it, in \textbf{Handler mode} (privileged).
+\end{enumerate}
+\end{rulebox}
+\begin{center}
+\begin{tikzpicture}[x=1.42cm, y=0.7cm, font=\footnotesize]
+\foreach \r [count=\i from 0] in {r0,r1,r2,r3,r12,LR,PC,xPSR} {
+  \draw[fill=blue!6] (\i,0) rectangle (\i+1,1); \node at (\i+0.5,0.5) {\cc{\r}};
+  \pgfmathtruncatemacro{\o}{\i*4} \node[below] at (\i+0.5,0) {\cc{sp+\o}}; \node[above, black!60] at (\i+0.5,1) {\cc{[\i]}};}
+\node[left, black!60] at (0,1.32) {\cc{frame}};
+\draw[-{Stealth}] (0.02,-1.35) node[right=2pt] {\cc{sp} at handler entry (lowest address)} -- (0.02,-0.75);
+\end{tikzpicture}
+\end{center}
+They are exactly the \textbf{caller-saved} registers plus \cc{PC} and \cc{xPSR}. Any C function that uses \cc{r4}--\cc{r11} already saves them. Consequence: \textbf{a handler is an ordinary C function}. The hardware keeps the stack aligned to 8 (\cc{STKALIGN}).
+
+Example: \cc{sp = 0x203FFFD0} on entry. Saved PC at \cc{+0x18} = \cc{0x203FFFE8}; xPSR at \cc{+0x1C} = \cc{0x203FFFEC}.
+
+\subsection*{Exit: \texttt{EXC\_RETURN}}
+The handler ends with a normal \cc{bx lr}. But \cc{lr} holds \cc{0xFFFFFF..}, an area with no code: the CPU recognises it and, instead of branching, performs the \textbf{exception return}: it restores the 8 words and resumes from the saved PC.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l l L@{}}
+\toprule
+\textbf{value} & \textbf{returns to} & \textbf{stack} & \textbf{when} \\
+\midrule
+\cc{0xFFFFFFF9} & Thread mode & main (MSP) & \cc{main} was interrupted \\
+\cc{0xFFFFFFF1} & Handler mode & main (MSP) & \textbf{another handler} was interrupted \\
+\cc{0xFFFFFFFD} & Thread mode & process (PSP) & from week 4 on \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection*{Two optimisations}
+\begin{itemize}
+\item \textbf{Tail-chaining}: a handler ends while another exception is pending. The frame is not popped and pushed again: the second handler starts at once, about 6 cycles instead of 24.
+\item \textbf{Late arrival}: a more urgent exception arrives during stacking. The same frame is used, the more urgent one runs first, then the other is tail-chained.
+\end{itemize}
+
+\section{SysTick: the heartbeat of the system}
+\srcnote{week 3 notes, ``The Heartbeat of the OS: The SysTick Timer''; week 3 self-assessment, Unit 2, 4--5}
+
+A \textbf{24-bit} down-counter, inside every Cortex-M, at the same addresses. It is the basis of \textbf{preemption}: it takes the CPU back even from a program in an infinite loop.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\cc{CTRL} & \cc{0xE000E010} & bit 0 \cc{ENABLE}, bit 1 \cc{TICKINT} (exception at 0), bit 2 \cc{CLKSOURCE} (1 = CPU clock), bit 16 \cc{COUNTFLAG} \\
+\cc{LOAD} & \cc{0xE000E014} & reload value, maximum \cc{0xFFFFFF} \\
+\cc{VAL} & \cc{0xE000E018} & current count; any write clears it \\
+\cc{CALIB} & \cc{0xE000E01C} & read-only: \cc{LOAD} for 10 ms on the reference clock \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{rulebox}[Computing \texttt{LOAD}]
+The counter goes through \cc{LOAD}, ..., 1, 0: that is \cc{LOAD + 1} values. So
+\[ \texttt{LOAD} = \frac{f}{\text{rate}} - 1 \]
+100 Hz at 25 MHz: $250\,000 - 1 = 249\,999$. \quad 1 kHz: $24\,999$.\\
+Maximum period: $2^{24}$ cycles $/\,25$ MHz $\approx$ \textbf{0.67 s}. One tick per second is not possible: $24\,999\,999$ does not fit in 24 bits.
+\end{rulebox}
+\textbf{Choosing the tick}: a faster one measures time better but costs an exception every time (1000 per second instead of 100). The kernel uses \textbf{10 ms}. Priority \cc{0xE0}, the least urgent. SysTick does \textbf{not} go through the NVIC and must \textbf{not} be acknowledged.
+
+\begin{ccode}
+static volatile uint32_t uptime_ms;
+void systick_init(void) {
+    uptime_ms = 0;
+    SysTick->LOAD = 25000000UL / (1000 / TICK_MS) - 1;     /* 249999 */
+    SysTick->VAL  = 0;
+    SysTick->CTRL = SysTick_CTRL_ENABLE | SysTick_CTRL_TICKINT
+                  | SysTick_CTRL_CLKSOURCE;
+}
+void SysTick_Handler(void)        { uptime_ms += TICK_MS; }
+uint32_t systick_uptime_ms(void)  { return uptime_ms; }   /* atomic */
+\end{ccode}
+
+\subsection*{Wraparound}
+\cc{uptime\_ms} goes back to 0 after $2^{32}$ ms $\approx$ \textbf{49.7 days}. The right form is \textbf{unsigned subtraction}:
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+\cc{start = 0xFFFFFFF0}, \cc{delay = 50} & \cc{now - start >= delay} & \cc{now >= start + delay} \\
+\midrule
+\cc{now = 0xFFFFFFF8} (8 ms elapsed) & 8 $\ge$ 50: false, \textbf{right} & \cc{start+delay} = \cc{0x22}: true, \textbf{wrong} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Another example: \cc{0x50 - 0xFFFFFFC0 = 0x90}, that is, 144 ms: 64 before the wrap, 80 after.
+
+\subsection*{\texttt{wfi}: sleeping}
+\cc{wfi} (Wait For Interrupt) stops the CPU until an interrupt is pending. An idle loop with \cc{wfi} runs \textbf{once per interrupt}, not millions of times per second. Unprivileged code may use it too.
+
+\section{NVIC: device interrupts}
+\srcnote{week 3 notes, ``The Nested Vectored Interrupt Controller''; week 3 self-assessment, Unit 2, 7}
+
+\textbf{IRQ $n$ is exception $16+n$}: its vector is at address $4(16+n)$. UART0 TX, IRQ 1: slot 17, \cc{0x44}. TIMER0, IRQ 8: slot 24, \cc{0x60}. The vector table has 16 + 32 = 48 words (\cc{0xC0} bytes).
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\cc{ISER} & \cc{0xE000E100} & write 1 to bit $n$: \textbf{enables} IRQ $n$. Zeros do nothing \\
+\cc{ICER} & \cc{0xE000E180} & write 1: \textbf{disables} \\
+\cc{ISPR} & \cc{0xE000E200} & write 1: sets it pending from software \\
+\cc{IPR} & \cc{0xE000E400} & \textbf{one byte per IRQ}: priority, lower number = more urgent \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{ccode}
+NVIC->IPR[UART0TX_IRQn] = 0xC0;
+NVIC->ISER[UART0TX_IRQn / 32] = 1UL << (UART0TX_IRQn % 32);  /* =, not |= */
+\end{ccode}
+
+\begin{rulebox}[The three gates]
+An interrupt reaches the CPU only if:
+\begin{enumerate}
+\item the \textbf{device} can generate it (\cc{TXIRQEN} in \cc{CTRL});
+\item the \textbf{NVIC} has the line enabled (\cc{ISER});
+\item the \textbf{CPU} accepts it: \cc{PRIMASK} = 0 and a priority \textbf{strictly} more urgent than the running code.
+\end{enumerate}
+If 1 or 2 is missing, same symptom: nothing happens.
+\end{rulebox}
+\begin{pitfallbox}[Golden rule: acknowledge in the device]
+The lines are \textbf{level-sensitive}: the device keeps the line active as long as its flag is 1. If the handler returns without clearing it, the interrupt fires again at once, \textbf{forever}. The first line of the handler is \cc{CMSDK\_UART0->INTSTATUS = UART\_INT\_TX;}. If several devices share a line, the handler checks the status of each one.
+\end{pitfallbox}
+
+\section{Shared data: race conditions and critical sections}
+\srcnote{week 3 notes, ``Concurrency and Shared Data'', ``Managing Interrupts from Assembly''; week 3 self-assessment, Unit 2, 9}
+
+\cc{count++} is three instructions. If the interrupt arrives in the middle, one increment is lost (\textbf{lost update}):
+\begin{center}\small
+\begin{tabular}{@{}llc@{}}
+\toprule
+\textbf{main} & \textbf{handler} & \cc{count} \textbf{in memory} \\
+\midrule
+\cc{ldr r1, [r0]} (reads 5) & & 5 \\
+& \cc{count++}: reads 5, writes 6 & 6 \\
+\cc{adds r1, \#1}; \cc{str} (writes 6) & & \textbf{6, not 7} \\
+\bottomrule
+\end{tabular}
+\end{center}
+\cc{volatile} does not help: it forces the accesses, it does not join them. You need a \textbf{critical section} with interrupts masked:
+\begin{asmcode}
+irq_save:                  /* uint32_t irq_save(void) */
+    mrs r0, primask        /* old value: it is the result */
+    cpsid i
+    bx  lr
+irq_restore:               /* void irq_restore(uint32_t old) */
+    msr primask, r0
+    bx  lr
+\end{asmcode}
+\begin{ccode}
+uint32_t s = irq_save();
+count++;
+irq_restore(s);
+\end{ccode}
+They only use \cc{r0} and \cc{lr} and call nobody: nothing to save.
+\begin{itemize}
+\item \textbf{Why \cc{irq\_restore} and not \cc{cpsie i}}: if your caller had already masked interrupts, \cc{cpsie i} would unmask them too early. Save and restore \textbf{can nest}: with \cc{PRIMASK} already 1, \cc{s1 = 1}, \cc{s2 = 1}, and after the two restores it is still 1.
+\item \textbf{Only \cc{main} protects itself}: \cc{main} cannot interrupt a handler.
+\item \textbf{Keep it short}: no waiting inside. Interrupts that arrive in the meantime stay pending.
+\end{itemize}
+
+\needspace{20\baselineskip}
+\section{Transmitting with interrupts}
+\srcnote{week 3 notes, ``The Ring Buffer'', ``Interrupt-Driven Transmission''; week 3 self-assessment, Unit 2, 6 and 8}
+
+\subsection*{The ring buffer}
+\cc{main} (\textbf{producer}) puts characters at \cc{head}, the handler (\textbf{consumer}) takes them from \cc{tail}. Each one writes only its own index.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+next index & \cc{(i + 1) \& (SIZE - 1)}, valid only if \cc{SIZE} is a \textbf{power of 2} \\
+empty & \cc{head == tail} \\
+full & \cc{((head + 1) \& (SIZE - 1)) == tail} \\
+bytes waiting & \cc{(head - tail) \& (SIZE - 1)} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+With \cc{SIZE} = 64 at most \textbf{63} slots are used: if they were all filled, full and empty would both be \cc{head == tail}.
+
+Examples with \cc{SIZE} = 8: (\cc{head} 5, \cc{tail} 2) 3 bytes; (4, 4) empty; (1, 2) \textbf{full}, 7 bytes; (7, 3) 4 bytes and the next write brings \cc{head} to 0.
+
+\subsection*{Producer and consumer}
+\begin{ccode}
+unsigned uart_write(const char *buf, unsigned len) {
+    unsigned accepted = 0;
+    uint32_t saved = irq_save();
+    while (accepted < len && !tx_full()) {      /* take what fits */
+        tx_buf[tx_head] = buf[accepted++];
+        tx_head = (tx_head + 1) & (TX_BUF_SIZE - 1);
+    }
+    if (!tx_busy && !tx_empty()) {          /* UART idle: priming */
+        CMSDK_UART0->CTRL |= UART_CTRL_TXIRQEN;     /* interrupt FIRST */
+        while (CMSDK_UART0->STATE & UART_STATE_TXBF) { }
+        CMSDK_UART0->DATA = (uint32_t)(unsigned char)tx_pop();  /* THEN */
+        tx_busy = 1;
+    }
+    irq_restore(saved);
+    return accepted;                            /* may be less than len */
+}
+void UART0TX_Handler(void) {
+    CMSDK_UART0->INTSTATUS = UART_INT_TX;           /* acknowledge */
+    if (!tx_empty())
+        CMSDK_UART0->DATA = (uint32_t)(unsigned char)tx_pop();
+    else { CMSDK_UART0->CTRL &= ~UART_CTRL_TXIRQEN; tx_busy = 0; }
+}
+\end{ccode}
+\enlargethispage{2\baselineskip}
+\begin{rulebox}[Priming rule]
+The TX interrupt arrives when \textbf{a byte has been sent}. With an idle UART it does not arrive by itself: someone must write the first byte. And \cc{TXIRQEN} must be on \textbf{before} writing it, otherwise the interrupt of that byte is lost, \cc{tx\_busy} stays 1 and the output stops forever.
+\end{rulebox}
+\textbf{Test with 160 bytes}: \cc{uart\_write} accepts 63, 63 and 34 bytes; the handler runs 160 times, once per byte. When \cc{uart\_write} returns 0, \cc{main} executes \cc{wfi}.
+
+\section{System calls: the kernel boundary}
+\srcnote{week 3 notes, Unit 3; prof's lecture-notes week 3, Unit 3; week 3 self-assessment, Unit 3, 1--3 and 7--8}
+
+\textbf{The application asks, the kernel acts.} The app runs unprivileged (\cc{nPRIV} = 1) and never calls a driver.
+\begin{center}
+\begin{tikzpicture}[font=\footnotesize, >=Stealth, y=0.72cm]
+\foreach \y/\n/\d/\f/\c in {
+ 0/application/{\cc{printf("uptime: \%u ms", now)}}/{\cc{src/app.c}}/red!5,
+ -1/user library/{\cc{printf} $\to$ \cc{write\_all} $\to$ \cc{sys\_write()}}/{\cc{lib/printf.c}}/red!5,
+ -2/stub/{\cc{svc \#1 ; bx lr}}/{\cc{lib/syscalls.s}}/red!5,
+ -3.4/entry/{\cc{SVC\_Handler}: passes the frame to C}/{\cc{kernel/svc\_entry.s}}/green!7,
+ -4.4/dispatcher/{\cc{frame[0] = table[n](frame[0], ...)}}/{\cc{kernel/syscall.c}}/green!7,
+ -5.4/driver/{\cc{uart\_write()} and \cc{UART0TX\_Handler}}/{\cc{drivers/uart.c}}/green!7} {
+ \draw[fill=\c] (0,\y-0.45) rectangle (13.6,\y+0.45);
+ \node[anchor=west] at (0.1,\y) {\textbf{\n}}; \node[anchor=west] at (3.1,\y) {\d}; \node[anchor=east] at (13.5,\y) {\f};}
+\draw[double, thick] (0,-2.7) -- (13.6,-2.7) node[midway, fill=white, inner sep=2pt] {SVCall exception: above, unprivileged Thread mode; below, privileged Handler mode};
+\end{tikzpicture}
+\end{center}
+
+Without an MPU the hardware only blocks the System Control Space: the UART registers stay reachable, and keeping the app away from them is a \textbf{design rule}. There is also a technical reason: \cc{uart\_write} protects itself with \cc{cpsid i}, which is \textbf{silently ignored} in unprivileged code. The driver would think it is protected when it is not.
+
+\subsection*{The ABI}
+\begin{rulebox}[System call contract]
+\textbf{Service number}: inside the instruction \cc{svc \#n}. \textbf{Arguments}: \cc{r0}, \cc{r1}, \cc{r2}. \textbf{Result}: \cc{r0}. For the caller it is an ordinary C function.
+\end{rulebox}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+1 & \cc{sys\_write(buf, len)} & bytes \textbf{accepted}, from 0 to \cc{len}. Never waits \\
+2 & \cc{sys\_read()} & one byte, or \cc{-1} \\
+3 & \cc{sys\_uptime()} & milliseconds since boot \\
+0, $\ge$4 & unknown & \cc{-1} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection*{The journey of \texttt{sys\_write(buf, len)}}
+\begin{enumerate}
+\item C puts \cc{buf} in \cc{r0} and \cc{len} in \cc{r1}, then calls the \textbf{stub}.
+\item The stub executes \cc{svc \#1}. The hardware saves the frame: \cc{frame[0]} = \cc{buf}, \cc{frame[1]} = \cc{len}.
+\item \cc{SVC\_Handler} passes the frame address to \cc{svc\_dispatch}.
+\item The dispatcher reads $n$, calls \cc{table[1]} and writes the result into \textbf{\cc{frame[0]}}.
+\item The exception return reloads the registers from the frame: \cc{r0} = result. The stub executes \cc{bx lr}.
+\end{enumerate}
+\begin{pitfallbox}[Why \texttt{frame[0]} and not \texttt{r0}]
+On return the hardware \textbf{overwrites} \cc{r0} with \cc{frame[0]}. A result left in the register would be lost.
+\end{pitfallbox}
+
+\subsection*{The entry: two assembly instructions}
+\begin{asmcode}
+SVC_Handler:
+    mrs r0, msp            /* r0 = frame address = first C argument */
+    b   svc_dispatch       /* b, not bl: lr must stay EXC_RETURN */
+\end{asmcode}
+\begin{itemize}
+\item \textbf{Why not in C}: the compiler adds a prologue (\cc{push \{r7, lr\}}, \cc{sub sp, \#16}: 24 bytes) before the first line, different at each optimisation level. \cc{MSP} would no longer point to the frame.
+\item \textbf{Why \cc{b}}: \cc{bl} would write \cc{lr} and lose \cc{EXC\_RETURN}. This way the return from \cc{svc\_dispatch} \textbf{is} the exception return.
+\end{itemize}
+
+\subsection*{Finding the number $n$}
+In Thumb \cc{svc \#n} takes 2 bytes: \cc{0xDF} (opcode) and $n$. In memory, little-endian, $n$ comes first, then \cc{0xDF}: \cc{svc \#1} is \cc{01 DF}. The saved PC, \cc{frame[6]}, points to \textbf{the next instruction}, so $n$ is \textbf{2 bytes before it}.
+\begin{ccode}
+typedef uint32_t (*syscall_fn)(uint32_t a0, uint32_t a1, uint32_t a2);
+static const syscall_fn table[] = {     /* index = number */
+    [SYS_WRITE]  = sys_write_impl,           /* 1 */
+    [SYS_READ]   = sys_read_impl,            /* 2 */
+    [SYS_UPTIME] = sys_uptime_impl,          /* 3 */
+};
+#define TABLE_SIZE (sizeof(table) / sizeof(table[0]))      /* 4: indices 0..3 */
+
+void svc_dispatch(uint32_t *frame) {
+    uint8_t n = ((uint8_t *) frame[6])[-2];
+    if (n >= TABLE_SIZE || table[n] == 0) { frame[0] = (uint32_t)-1; return; }
+    frame[0] = table[n](frame[0], frame[1], frame[2]);
+}
+\end{ccode}
+\textbf{Adding a service} (\cc{sys\_led}, number 4): the function \cc{sys\_led\_impl}, one row in the table, \cc{\#define SYS\_LED 4} in \cc{lib/syscalls.h}, the stub \cc{svc \#4; bx lr}. The number in the stub is a literal: keep it in sync by hand.
+
+\needspace{20\baselineskip}
+\section{Two rules of every kernel}
+\srcnote{week 3 notes, ``The Kernel Rules: Where SVC Works'', ``Why the Kernel Never Waits''; week 3 self-assessment, Unit 3, 4--6}
+
+\subsection*{1. No \texttt{svc} inside the kernel}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}L l l@{}}
+\toprule
+\textbf{where \cc{svc} is executed} & \textbf{current priority} & \textbf{result} \\
+\midrule
+\cc{main}, \cc{app\_main} (Thread mode) & none & accepted \\
+\cc{SysTick\_Handler}, \cc{UART0TX\_Handler} & \cc{0xE0}, \cc{0xC0} & accepted: \cc{0x80} is more urgent \\
+\cc{SVC\_Handler} and whatever it calls & \cc{0x80} & \textbf{HardFault} \\
+fault handler & \cc{0x00} or lower & \textbf{HardFault} \\
+between \cc{irq\_save} and \cc{irq\_restore} & masked & \textbf{HardFault} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+An exception only interrupts \textbf{less urgent} code. An IRQ can wait, an \cc{svc} cannot: either it runs now, or it \textbf{escalates}. So a \cc{printf} added in \cc{sys\_uptime\_impl} gives \cc{HardFault: HFSR=0x40000000} (\cc{FORCED}). The message is printed because the handler uses \cc{kprintf}.
+
+\subsection*{2. The kernel never waits}
+Suppose \cc{sys\_write\_impl} loops until everything is accepted, and the app writes 130 bytes. You see \textbf{one character}, then nothing:
+\begin{enumerate}
+\item the first iteration fills the buffer (63) and sends the first byte;
+\item only \cc{UART0TX\_Handler} (\cc{0xC0}) can empty the buffer, but the CPU is in SVCall (\cc{0x80}), more urgent: the interrupt stays \textbf{pending forever};
+\item SysTick (\cc{0xE0}) is stuck too: the clock stops.
+\end{enumerate}
+In gdb \cc{p \$xpsr \& 0x1ff} gives 11 (SVCall). Fix: the kernel accepts what fits and returns; the user waits, in Thread mode:
+\begin{ccode}
+void write_all(const char *buf, unsigned len) {
+    while (len > 0) {
+        int n = sys_write(buf, len);
+        buf += n;  len -= n;
+        if (n == 0) __asm volatile ("wfi");      /* buffer full: sleep */
+    }
+}
+void sleep_ms(uint32_t ms) {
+    uint32_t start = sys_uptime();
+    while (sys_uptime() - start < ms) __asm volatile ("wfi");
+}
+\end{ccode}
+
+\subsection*{\texttt{printf} and \texttt{kprintf}}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \cc{kprintf} & \cc{printf} \\
+\midrule
+runs in & kernel, privileged & application \\
+\cc{out} & \cc{uart\_putc\_polled} & 64-byte buffer on the stack, then \cc{write\_all} \\
+if there is no space & busy wait & \cc{wfi} \\
+in a handler & \textbf{always works} & \textbf{HardFault} where \cc{svc} is not accepted \\
+\bottomrule
+\end{tabularx}
+\end{center}
+A \cc{printf} of 70 characters calls \cc{write\_all} twice: 64 bytes when the buffer fills up, 6 at the end.
+
+\subsection*{The complete start-up}
+\cc{main}, privileged: \cc{uart\_init()}, banner with \cc{kprintf}, \cc{systick\_init()}, \cc{CONTROL |= 1} followed by \cc{isb}, \cc{app\_main()} which never returns. The app prints the uptime by comparing \cc{now - last >= 1000} and then \cc{last += 1000}: counting loop iterations would accumulate \textbf{drift}.
+
+\section{True or false}
+\begin{truefalse}
+1 & CMSDK is a C library. & \textbf{False}: it is hardware; CMSIS is software. \\
+2 & Reading \cc{DATA} twice gives the same byte twice. & \textbf{False}: the first read removes it. \\
+3 & \cc{volatile} makes \cc{REG |= 1} indivisible. & \textbf{False}. \\
+4 & To clear a W1C flag you use \cc{|=}. & \textbf{False}: \cc{=}, or you clear the others too. \\
+5 & A Cortex-M handler needs a special keyword. & \textbf{False}: it is an ordinary C function. \\
+6 & The hardware saves \cc{r0}--\cc{r12}. & \textbf{False}: \cc{r0}--\cc{r3}, \cc{r12}, \cc{lr}, \cc{PC}, \cc{xPSR}. \\
+7 & \cc{lr = 0xFFFFFFF1} means that a handler was interrupted. & \textbf{True}. \\
+8 & SysTick must be enabled in the NVIC. & \textbf{False}: it is internal to the core. \\
+9 & With \cc{LOAD = 250000} the tick is exactly 10 ms. & \textbf{False}: it is 250\,001 cycles. \\
+10 & A ring buffer of 64 holds 64 bytes. & \textbf{False}: 63. \\
+11 & An \cc{svc} with \cc{PRIMASK} = 1 stays pending. & \textbf{False}: it escalates to HardFault. \\
+12 & \cc{sys\_write} can return less than \cc{len}. & \textbf{True}: only what fits. \\
+13 & The handler must protect itself from \cc{main} with \cc{irq\_save}. & \textbf{False}: \cc{main} cannot interrupt it. \\
+\end{truefalse}
+
+\section{Open questions}
+\qa{1. Why must device registers be \texttt{volatile}? What does \texttt{volatile} not guarantee?}{The compiler assumes memory changes only when the program writes it, so at \texttt{-O2} it may read a status register once and loop forever. \texttt{volatile} forces every access in the source to happen, in order. It does not make a read-modify-write atomic and does not protect shared data.}
+\qa{2. What does the hardware save on exception entry, and why those registers?}{r0--r3, r12, lr, PC and xPSR. The first six are the caller-saved registers of the AAPCS; PC and xPSR are needed to resume. The others are preserved by any C function that uses them, so a handler can be an ordinary C function.}
+\qa{3. What is \texttt{EXC\_RETURN}?}{A special value that the CPU puts in \texttt{lr} on exception entry. When the handler executes \texttt{bx lr}, the CPU recognises it and performs an exception return: it restores the frame. The value says which mode and which stack to return to.}
+\qa{4. Which conditions must hold for a device interrupt to be taken?}{The device is configured to raise it, the NVIC line is enabled, PRIMASK is 0, and its priority is strictly more urgent than the code that is running.}
+\qa{5. What happens if a handler does not acknowledge the device?}{The line is level-sensitive and stays active, so the interrupt is taken again as soon as the handler returns, forever. The rest of the system makes no progress.}
+\qa{6. How does a system call return a value?}{The kernel writes the result into the stacked r0, \texttt{frame[0]}. On exception return the hardware pops the frame, so the caller finds the result in r0, where the AAPCS puts a return value. A value left in the r0 register would be overwritten.}
+\qa{7. Why is \texttt{SVC\_Handler} written in assembly?}{The kernel needs MSP exactly at entry, when it points to the frame. A C function has a compiler-generated prologue that moves SP first. The entry also uses \texttt{b}, not \texttt{bl}, to keep \texttt{EXC\_RETURN} in \texttt{lr}.}
+\qa{8. Why must the kernel never wait inside a system call?}{SVCall has priority \texttt{0x80}. The TX interrupt (\texttt{0xC0}) and SysTick (\texttt{0xE0}) are less urgent, so they cannot run until the handler returns. If the handler waits for them, the system deadlocks. So the kernel returns what it could do, and the user code waits with \texttt{wfi}.}
+\qa{9. Why does the kernel keep \texttt{kprintf} next to \texttt{printf}?}{\texttt{printf} uses \texttt{svc}, which cannot be taken inside SVCall, in a fault handler or with interrupts masked: it becomes a HardFault. \texttt{kprintf} is polled and works in every context.}
+
+\section{Exercises}
+\exer{1. Addresses}{like week 3 self-assessment, Unit 1, 2 and Unit 2, 7}
+UART1 is at \cc{0x40005000} and its TX interrupt is IRQ 3. Give: the address of \cc{INTSTATUS}; slot and address of the vector; the address of the priority byte; the value to write to \cc{ISER}.
+
+\exer{2. SysTick}{like week 3 self-assessment, Unit 2, 4}
+At 25 MHz compute \cc{LOAD} for a tick of 5 ms and for one of 0.5 s. Are they possible?
+
+\exer{3. Ring buffer}{like week 3 self-assessment, Unit 2, 6}
+\cc{SIZE} = 16, \cc{head} = 3, \cc{tail} = 14. How many bytes are waiting? How many more can be written? Where will \cc{head} be after writing them?
+
+\exer{4. Trace}{like week 3 self-assessment, Unit 1, 7}
+\cc{kprintf("n=\%d \%x\%\%\textbackslash n", -5, 16)}: exact output and number of calls to \cc{out}.
+
+\exer{5. Decoding}{like week 3 self-assessment, Unit 3, 1}
+In \cc{SVC\_Handler} \cc{lr = 0xFFFFFFF1}, \cc{frame[0] = 0x20000100}, \cc{frame[6] = 0x0000091A}; in memory from \cc{0x916}: \cc{08 46 02 DF 70 47}. Which service? Who asked for it?
+
+\exer{6. Find the bug}{week 3 notes, ``Interrupt-Driven Transmission''}
+\begin{ccode}
+void UART0RX_Handler(void) {
+    if (CMSDK_UART0->DATA != 0) { rx_count++; last = CMSDK_UART0->DATA; }
+}
+\end{ccode}
+
+\subsection*{Solutions}
+\enlargethispage{3\baselineskip}
+\soln{1}{\cc{INTSTATUS}: \cc{0x4000500C}. Slot 19, address $4 \cdot 19 = 76 =$ \cc{0x4C}. Priority: \cc{0xE000E403}. \cc{ISER[0] = 0x8}.}
+\soln{2}{5 ms is 200 Hz: $125\,000 - 1 = 124\,999$, possible. 0.5 s: $12\,500\,000 - 1 = 12\,499\,999$, less than $16\,777\,215$, possible.}
+\soln{3}{$(3 - 14) \bmod 16 = 5$ bytes waiting. Capacity 15, so 10 more. \cc{head} = $(3+10) \bmod 16 = 13$, that is, \cc{tail} $-$ 1: full.}
+\soln{4}{\cc{n=-5 10\%} and a newline. Calls: \cc{n}, \cc{=}, \cc{-}, \cc{5}, space, \cc{1}, \cc{0}, \cc{\%}, \cc{\textbackslash n}: \textbf{9}.}
+\soln{5}{The two bytes before \cc{0x91A} are at \cc{0x918}: \cc{02 DF}, that is, \cc{svc \#2}, \cc{sys\_read}. \cc{0xFFFFFFF1} says that the \cc{svc} came from \textbf{another handler}, less urgent, for example \cc{SysTick\_Handler}.}
+\soln{6}{Two errors. \cc{DATA} is read twice: the first read removes the byte, the second one reads something else. And the acknowledge \cc{INTSTATUS = UART\_INT\_RX} is missing, so the handler fires again forever. Read it only once into a variable, after acknowledging.}
+
+\begin{reviewsheet}
+\fsec{Devices}
+register $\ne$ RAM & reading and writing have effects; always \cc{volatile} \\
+W1C & write 1 to clear: \cc{=} with only the bit you want, \textbf{never} \cc{|=} \\
+UART & configure (\cc{BAUDDIV}), enable (\cc{CTRL}), check (\cc{STATE}), move (\cc{DATA}), acknowledge (\cc{INTSTATUS}) \\
+buses & UART asynchronous. SPI: clock and chip select. I2C: 2 wires, 7-bit addresses \\
+\fseg{AAPCS and exceptions}
+caller-saved & r0--r3, r12, lr. First 4 arguments in r0--r3, result in r0 \\
+callee-saved & r4--r11 \\
+entry & 8 words on the stack (r0--r3, r12, lr, pc, xPSR), \cc{EXC\_RETURN} in lr, branch to the handler \\
+\cc{EXC\_RETURN} & \cc{F9} Thread + MSP; \cc{F1} Handler; \cc{FD} Thread + PSP \\
+\fseg{Interrupts}
+SysTick & \cc{LOAD} $= f/\text{rate} - 1$, 24 bits, maximum 0.67 s at 25 MHz \\
+three gates & device (\cc{TXIRQEN}), NVIC (\cc{ISER}), CPU (\cc{PRIMASK} = 0 and a more urgent priority) \\
+golden rule & clear the flag \textbf{in the device}, or the interrupt fires forever \\
+elapsed time & \cc{now - start >= delay}, never \cc{now >= start + delay} (overflow) \\
+ring buffer & empty: \cc{head == tail}. Full: \cc{(head + 1) \& (SIZE - 1) == tail}. \cc{SIZE} a power of 2 \\
+priming rule & \cc{TXIRQEN} on \textbf{before} writing the first byte \\
+critical section & \cc{irq\_save} and \cc{irq\_restore}: puts back the previous state, can nest \\
+\fseg{System calls}
+contract & number in \cc{svc \#n}, arguments in r0--r2, result in r0 = \cc{frame[0]} \\
+\cc{svc} forbidden & inside \cc{SVC\_Handler}, in a fault handler or with interrupts masked: HardFault \\
+\end{reviewsheet}
+\end{compact}

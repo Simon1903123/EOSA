@@ -1,0 +1,570 @@
+\begin{compact}{8}
+\chapter{Synchronization and communication}
+
+Three steps: (1) exercises on paper with semaphores, the most likely kind of exam exercise on this topic; (2) the blocking primitives of FreeRTOS; (3) deadlock and message passing. The first part of the exam may ask for synchronization \textbf{both on paper and in FreeRTOS}: you must be able to translate in both directions.
+
+\section{Two notations, one meaning}
+\srcnote{week 8 notes, ``Two notations, one meaning''; \texttt{exercises/synchronization.md}, ``Notation''}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\textbf{on paper} & \textbf{FreeRTOS} & \\
+\midrule
+\cc{semaphore S = 0;} & \cc{xSemaphoreCreateBinary()} & is 0 or 1, \textbf{always} starts from 0 \\
+\cc{S = 0}, several tokens & \cc{xSemaphoreCreateCounting(max, 0)} & from 0 to \cc{max} \\
+\cc{S = 1;} & \cc{xSemaphoreCreateCounting(1, 1)} & a binary one cannot start from 1 \\
+\cc{mutex = 1;} & \cc{xSemaphoreCreateMutex()} & only if the same task takes and releases it \\
+\cc{wait(S);} & \cc{xSemaphoreTake(S, portMAX\_DELAY);} & waits as long as needed \\
+\cc{signal(S);} & \cc{xSemaphoreGive(S);} & adds a token or wakes a task \\
+\bottomrule
+\end{tabularx}
+\end{center}
+A \textbf{token} is one unit of the counter.
+\begin{pitfallbox}[The difference that matters: the maximum]
+A semaphore on paper has no maximum, a FreeRTOS one does. A give on a \textbf{full} semaphore adds nothing: \textbf{the token is lost}. If 2 tokens can accumulate you need \cc{Counting(2, 0)}, not a binary one.
+\end{pitfallbox}
+
+\section{Precedence graphs}
+\srcnote{week 8 notes, ``Precedence graphs: tasks that repeat'', ``A fork can mean two things'', ``Three graphs''}
+
+Every task is an \textbf{infinite loop} and enters its critical section (\cc{CS X}) once per \textbf{round}. The edge X $\to$ Y says: in every round Y enters only after X has finished. The \textbf{restart} (dashed) goes from the last tasks to the first ones: the new round starts when the old one is finished. The solution must hold for \textbf{any} order chosen by the scheduler.
+\begin{itemize}
+\item \textbf{Join}: a node with two or more incoming edges.
+\item \textbf{Fork}: a node with two or more outgoing edges. It has \textbf{two meanings}:
+\end{itemize}
+\compactfig[0.72]{w8-fork_two_meanings.png}{Concurrent (\texttt{\&}, ``both''): \textbf{all} the branches run. Exclusive (\texttt{|}, ``one of''): \textbf{only one} runs.}
+\begin{pitfallbox}
+The edges look identical: \textbf{the text must say which fork it is}. If it does not, ask; when in doubt \textbf{write which reading you used}. To know whether a round is valid check the \textbf{edges one by one}, not the levels of the drawing.
+\end{pitfallbox}
+
+\section{The method: one semaphore per edge}
+\srcnote{week 8 notes, ``The method: one semaphore per edge''}
+
+\begin{rulebox}[Safe method, always correct with concurrent forks]
+\begin{enumerate}
+\item For every edge X $\to$ Y a semaphore \cc{sXY} = \textbf{0}. For every \textbf{restart} edge a semaphore = \textbf{1}.
+\item Every task: one \cc{wait} on each incoming edge; \cc{CS}; one \cc{signal} on each outgoing edge.
+\end{enumerate}
+\end{rulebox}
+Example 1 (A $\to$ B \& C, B $\to$ D, C $\to$ D, restart D $\to$ A), five semaphores:
+\begin{ccode}
+semaphore sDA = 1, sAB = 0, sAC = 0, sBD = 0, sCD = 0;
+
+A: for ever: wait(sDA);             CS A;  signal(sAB); signal(sAC);
+B: for ever: wait(sAB);             CS B;  signal(sBD);
+C: for ever: wait(sAC);             CS C;  signal(sCD);
+D: for ever: wait(sBD); wait(sCD);  CS D;  signal(sDA);
+\end{ccode}
+It works because every semaphore has \textbf{only one} task that signals and \textbf{only one} task that waits: a token cannot go to the wrong task.
+
+\textbf{At the exam}: this solution is accepted. The one with the \textbf{minimum} number of semaphores gets more points; a \textbf{wrong} one gets zero or little. If you are sure, optimise; otherwise stop here.
+
+\section{The minimum number of semaphores}
+\srcnote{week 8 notes, ``Fewer semaphores: same end yes, same start no'', ``How few semaphores can there be?''; \texttt{exercises/synchronization.md}, Part A}
+
+\textbf{A token has no name}: nobody remembers who put it there or for whom.
+\begin{itemize}
+\item \textbf{Same end (join): sharing is allowed.} B and C both signal \cc{sD}, D does two \cc{wait}s. B cannot give C's token too, because it loops again only after the restart.
+\item \textbf{Same start (concurrent fork): wrong.} If A signals \cc{sF} twice and both B and C wait on \cc{sF}, B finishes, goes back to the top of its loop and \textbf{steals C's token}. Round A B B D: C never runs, and \textbf{no error} appears.
+\item \textbf{Exclusive fork: you must share.} A signals \cc{sF} \textbf{once}; the first of B and C takes the token.
+\end{itemize}
+\compactfig[0.95]{w8-fewest_semaphores.png}{Examples 1 and 2, concurrent and exclusive, with the minimum number of semaphores.}
+\begin{rulebox}[Minimum = one semaphore per task; the branches of an exclusive fork count as one]
+\begin{enumerate}
+\item One semaphore per task, with its name. The branches of the same exclusive fork share one (\cc{sX}).
+\item Initial value: 0; for the \textbf{first} tasks, the number of restart edges they receive (usually 1).
+\item \cc{wait}: one for each incoming edge \textbf{that really runs in the round} (join after an exclusive fork: \textbf{one}).
+\item \cc{signal}: one for each outgoing edge (exclusive fork: \textbf{only one}).
+\item FreeRTOS: \cc{Counting(n, 0)} where $n$ tokens can accumulate, \cc{Counting(1, 1)} where it starts from 1, binary for the rest.
+\end{enumerate}
+\emph{Why not fewer}: two tasks that both run in the round cannot wait on the same semaphore, because one could steal the other's token.
+\end{rulebox}
+
+\textbf{Example 1 concurrent}, 4 semaphores:
+\begin{ccode}
+semaphore sA = 1, sB = 0, sC = 0, sD = 0;       /* sD: Counting(2, 0) */
+
+A: for ever: wait(sA);            CS A;  signal(sB); signal(sC);
+B: for ever: wait(sB);            CS B;  signal(sD);
+C: for ever: wait(sC);            CS C;  signal(sD);
+D: for ever: wait(sD); wait(sD);  CS D;  signal(sA);
+\end{ccode}
+\textbf{Example 1 exclusive}, 3 semaphores, all with at most one token:
+\begin{ccode}
+semaphore sA = 1, sF = 0, sD = 0;
+
+A: for ever: wait(sA);  CS A;  signal(sF);      /* only one signal */
+B: for ever: wait(sF);  CS B;  signal(sD);
+C: for ever: wait(sF);  CS C;  signal(sD);
+D: for ever: wait(sD);  CS D;  signal(sA);      /* only one wait   */
+\end{ccode}
+Which of B and C wins is not fixed: one of the two may even never run, and the solution is still correct.
+
+\textbf{Example 3} (all concurrent forks): A $\to$ B, C; B $\to$ D, E; C $\to$ E, F; D, E, F $\to$ G; restart. First write \textbf{what each task needs}: E wants B and C, D only B, F only C. Valid round: A C F B D E G. Not valid: A B D E C F G, because E runs before C. With the basic method 10 semaphores, at the minimum 7:
+\begin{ccode}
+semaphore sA = 1, sB = 0, sC = 0, sD = 0, sE = 0, sF = 0, sG = 0;
+
+A: for ever: wait(sA);                      CS A;  signal(sB); signal(sC);
+B: for ever: wait(sB);                      CS B;  signal(sD); signal(sE);
+C: for ever: wait(sC);                      CS C;  signal(sE); signal(sF);
+D: for ever: wait(sD);                      CS D;  signal(sG);
+E: for ever: wait(sE); wait(sE);            CS E;  signal(sG);
+F: for ever: wait(sF);                      CS F;  signal(sG);
+G: for ever: wait(sG); wait(sG); wait(sG);  CS G;  signal(sA);
+\end{ccode}
+\cc{sE}: \cc{Counting(2, 0)}. \cc{sG}: \cc{Counting(3, 0)}.
+
+\begin{pitfallbox}[Typical mistakes, on Example 1]
+\begin{itemize}
+\item \cc{sA} starts from 0: \textbf{nothing ever runs}.
+\item Concurrent, D does only one \cc{wait}: A B D is possible with C still to run, and C $\to$ D is broken.
+\item Concurrent, \cc{sD} binary: if B and C both give before D takes, one token \textbf{is lost} and D waits forever.
+\item Exclusive, A signals twice: both branches run.
+\item Exclusive, D does two \cc{wait}s: the second token never arrives.
+\item A single semaphore \cc{sM} for a whole level: the count is right, but E can take two tokens from B and enter before C.
+\end{itemize}
+\end{pitfallbox}
+
+\needspace{18\baselineskip}
+\section{Producer and consumer: the bounded buffer}
+\srcnote{week 8 notes, ``Classic problem: the bounded buffer''; week 8 self-assessment, 3; \texttt{exercises/synchronization.md}, ex 10}
+
+Circular buffer with N slots, producers that write and consumers that read. Three needs, three semaphores, each with its true value at the start: \cc{empty} = N free slots, \cc{full} = 0 filled slots, \cc{mutex} = 1.
+\begin{ccode}
+semaphore empty = N, full = 0, mutex = 1;
+
+Producer: for ever:                     Consumer: for ever:
+  item = make();                          wait(full);
+  wait(empty);                            wait(mutex);
+  wait(mutex);                            item = buffer[out];
+  buffer[in] = item;                      out = (out + 1) % N;
+  in = (in + 1) % N;                      signal(mutex);
+  signal(mutex);                          signal(empty);
+  signal(full);                           use(item);
+\end{ccode}
+\begin{itemize}
+\item \textbf{Why two counters}: at the two extremes an order is needed. With an empty buffer the consumer waits, with a full buffer the producer waits; a single counter cannot block in both cases.
+\item \textbf{Why \cc{mutex}}: it protects the indices. With \textbf{one} producer and \textbf{one} consumer it can be removed (\cc{in} and \cc{out} have a single user each); with two producers it cannot, because they share \cc{in}.
+\item \cc{empty + full} can be \textbf{less than N}: the slot a task is working on is in neither of the two.
+\item With N = 1 producer and consumer alternate.
+\end{itemize}
+\begin{pitfallbox}[Swapping two lines]
+\begin{itemize}
+\item \textbf{Swapping the two \cc{wait}s: deadlock.} With a full buffer the producer holds \cc{mutex} and sleeps on \cc{empty}; the consumer blocks on \cc{mutex} and cannot free a slot. Rule: \textbf{the counter first, the mutex last}.
+\item \textbf{Swapping the two \cc{signal}s: harmless}, because a signal never blocks.
+\end{itemize}
+\end{pitfallbox}
+
+\needspace{22\baselineskip}
+\section{Readers and writers}
+\srcnote{week 8 notes, ``Classic problem: readers and writers''; week 8 self-assessment, 4; \texttt{exercises/synchronization.md}, ex 11}
+
+\textbf{Readers} read together without damage; a \textbf{writer} must be alone. The readers close the room \textbf{as a group}: the \textbf{first} one in takes \cc{rw}, the \textbf{last} one out releases it.
+\begin{ccode}
+semaphore rw = 1, mutex = 1;   int readers = 0;
+
+Writer: for ever:                       Reader: for ever:
+  wait(rw);                               wait(mutex);
+  write the data;                         readers = readers + 1;
+  signal(rw);                             if (readers == 1) wait(rw);
+                                          signal(mutex);
+                                          read the data;    /* no lock */
+                                          wait(mutex);
+                                          readers = readers - 1;
+                                          if (readers == 0) signal(rw);
+                                          signal(mutex);
+\end{ccode}
+\compactfig[0.92]{w8-readers_writers.png}{R1 is the first and takes \cc{rw}; W waits; when the last one leaves, W writes.}
+\begin{itemize}
+\item \textbf{Without \cc{mutex}}: R1 and R2 increment, then both read \cc{readers} = 2: neither thinks it is the first, neither takes \cc{rw}, and the writer writes while they read. Increment and test must be a single step.
+\item \textbf{A writer is inside, R1 and R2 arrive}: R1 waits on \cc{rw} \textbf{holding} \cc{mutex}, R2 waits on \cc{mutex}.
+\item \textbf{\cc{rw} cannot be a FreeRTOS mutex}: the first reader takes it and the last one releases it, and they may be different tasks. You need \cc{Counting(1, 1)}.
+\item \textbf{Writers can starve}: as long as the readers overlap, \cc{rw} is never released.
+\end{itemize}
+\textbf{Fix for the starvation}: a semaphore \cc{turn} = 1. The writer does \cc{wait(turn)} before \cc{wait(rw)} and releases it at the end. Every reader starts with \cc{wait(turn); signal(turn);}. A waiting writer holds \cc{turn}, so new readers stay outside; those inside finish, and the writer enters.
+
+\section{The four blocking primitives of FreeRTOS}
+\srcnote{week 8 notes, ``Four mechanisms, and how to choose'', ``Semaphores, mutexes and queues in FreeRTOS'', ``Blocking calls''; week 8 self-assessment, 6--7}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\textbf{object} & \textbf{starts} & \textbf{when to use it} \\
+\midrule
+binary semaphore & \textbf{empty} (0) & \textbf{signalling}: Y starts only after X \\
+counting semaphore & your choice & counting events or resources, several tokens together \\
+mutex & \textbf{free} & \textbf{protecting data}: one task at a time, with an owner \\
+queue & empty & \textbf{passing data}: like a counting semaphore whose tokens carry a message \\
+queue + one task & & shared device without locks (gatekeeper) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{ccode}
+SemaphoreHandle_t s;                     /* semphr.h: all three semaphores */
+xSemaphoreTake(s, timeout);              /* pdTRUE, or pdFALSE */
+xSemaphoreGive(s);                       /* pdFALSE if it is full */
+
+QueueHandle_t q = xQueueCreate(8, sizeof(int));    /* 8 slots of one int */
+xQueueSend(q, &item, timeout);           /* pdPASS, or errQUEUE_FULL  */
+xQueueReceive(q, &item, timeout);        /* pdPASS, or errQUEUE_EMPTY */
+\end{ccode}
+\begin{itemize}
+\item \textbf{A queue copies}. After the send you can reuse the variable. \textbf{Never send a pointer to a local variable}: the queue copies the pointer, and when the receiver looks, the data may be gone.
+\item A \textbf{mutex released by a task that is not the owner}: in our configuration the program stops with an assertion.
+\item \cc{uxSemaphoreGetCount} and \cc{uxQueueSpacesAvailable} are only good for printing: the value can change right after.
+\end{itemize}
+\textbf{The timeout}, in ticks, is how long the task accepts to wait:
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+\cc{0} & does not wait: returns at once, even with a failure \\
+\cc{pdMS\_TO\_TICKS(300)} & BLOCKED for at most 30 ticks (10 ms tick). Returns \textbf{as soon as} the token arrives \\
+\cc{portMAX\_DELAY} & BLOCKED as long as needed: returns only with success \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{rulebox}
+With a finite timeout \textbf{always check the return value}. After a failure you hold nothing: do not use the resource and \textbf{do not give}.
+\end{rulebox}
+
+\textbf{Which task wakes first?} Every object has its own waiting list, \textbf{sorted by priority}; on a tie, first come. If the woken task is more urgent than the one that gave, it takes the CPU at once, \textbf{inside} \cc{xSemaphoreGive}. Internally a semaphore is a queue with 0-byte items: all four block and wake with the same code. A woken task \textbf{checks} the counter \textbf{again}, because another one may have taken its token.
+
+\textbf{Event-driven task}: the aperiodic template. An infinite loop that starts with a take or a receive: BLOCKED, zero CPU, until the event arrives.
+\begin{ccode}
+for (;;) {
+    xSemaphoreTake(xEvent, portMAX_DELAY);     /* BLOCKED until the event */
+    /* handle the event */
+}
+\end{ccode}
+
+\needspace{20\baselineskip}
+\section{A graph in FreeRTOS}
+\srcnote{week 8 notes, ``Try it: tasks that follow a graph'', ``B and C share one semaphore'', ``one of B and C per round''; code \texttt{apps/precedence.c}}
+
+\begin{ccode}
+static SemaphoreHandle_t sA, sB, sC, sD;       /* global: all tasks see them */
+
+int main(void) {
+    sA = xSemaphoreCreateCounting(1, 1);       /* the restart token */
+    sB = xSemaphoreCreateBinary();
+    sC = xSemaphoreCreateBinary();
+    sD = xSemaphoreCreateCounting(2, 0);       /* D waits for two tokens */
+    /* xTaskCreate(...) for A, B, C, D, then vTaskStartScheduler(); */
+}
+/* task D */
+for (;;) {
+    xSemaphoreTake(sD, portMAX_DELAY);
+    xSemaphoreTake(sD, portMAX_DELAY);
+    critical_section();
+    xSemaphoreGive(sA);
+}
+\end{ccode}
+\begin{itemize}
+\item \textbf{Why global?} A local variable is on the stack of a single task. \textbf{Why \cc{static}?} It limits the name to this file.
+\item \textbf{Why created in \cc{main}?} They must exist \textbf{before} a task uses them, and must be created \textbf{only once}: if each of the two tasks creates its own, they are two different objects.
+\item The order of A's two gives \textbf{does not matter}.
+\end{itemize}
+\compactfig[0.9]{w8-precedence_trace.png}{Reversed priorities (A the lowest, D the highest), work of 2, 3, 2, 2 ticks. The graph wins: \cc{AABBBCCDD} in every round.}
+\textbf{Reading the trace} (\cc{T tick from to}). Tick 0: D, C, B run in priority order and block at once, then A starts. Tick 2: A gives \cc{sB} and B preempts it \textbf{inside the give}, so \cc{sC} has not been given yet. Tick 5: B gives \cc{sD}, D wakes, has only one token and blocks again; A resumes, gives \cc{sC}, C starts. Tick 7: C gives the second token, D starts.
+\begin{rulebox}[Semaphores decide what is allowed, priorities choose among the allowed orders]
+\begin{itemize}
+\item \cc{DEMO=steal} (B and C share, two tokens): C, more urgent, runs \textbf{twice} per round and B never.
+\item \cc{DEMO=xor} (exclusive), C more urgent than B: every round is valid, but B \textbf{starves}.
+\item \cc{DEMO=xor}, B and C with the same priority: they \textbf{alternate}, because the list is in arrival order.
+\end{itemize}
+\end{rulebox}
+
+\section{The queue and the gatekeeper}
+\srcnote{week 8 notes, ``Try it: a fast task and a slow task'', ``The gatekeeper''; week 8 self-assessment, 9}
+
+\textbf{A queue is the bounded buffer in a single object}: \cc{full} and \cc{empty} become the two waiting lists, \cc{mutex} a short kernel critical section.
+
+\textbf{Back-pressure}. A fast producer (1 tick) and a slow consumer (5 ticks): when the queue is full the producer blocks inside \cc{xQueueSend} and from then on it goes \textbf{at the speed of the consumer}.
+
+\textbf{Example}. Queue of 3. Producer: send, then \cc{vTaskDelay(1)}, from tick 0. The consumer receives at 5, 10, 15, \dots
+\begin{center}\small
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+item & 1 & 2 & 3 & 4 & 5 & 6 \\
+\midrule
+attempted at & 0 & 1 & 2 & 3 (full) & 6 (full) & 11 (full) \\
+\textbf{enters at} & \textbf{0} & \textbf{1} & \textbf{2} & \textbf{5} & \textbf{10} & \textbf{15} \\
+\bottomrule
+\end{tabular}
+\end{center}
+With timeout 0, at tick 3 the send returns \cc{errQUEUE\_FULL} at once: the item is not in the queue, it is still in the variable.
+
+\textbf{Gatekeeper}: only one task may touch a resource; the others send it messages in a queue. The resource \textbf{is no longer shared}, so no locks and no deadlock.
+\begin{ccode}
+/* gatekeeper: the only one that writes to the UART */
+for (;;) {
+    line_t msg;
+    xQueueReceive(xLines, &msg, portMAX_DELAY);
+    uart_write(msg.text, strlen(msg.text));
+}
+/* each sender: prepares the whole line, then sends a copy of it */
+snprintf(msg.text, sizeof msg.text, "S1: line %u\n", n++);
+xQueueSend(xLines, &msg, portMAX_DELAY);
+\end{ccode}
+\textbf{The length of the queue}: with 1 slot the senders wait for each other, almost as with a lock; with more slots ``printing'' becomes a fast copy in memory. If the gatekeeper is too slow the queue fills up and the senders block (back-pressure, not mixed lines).
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L L@{}}
+\toprule
+& \textbf{spinlock} & \textbf{critical section} & \textbf{gatekeeper} \\
+\midrule
+who waits & the other task, spinning & everyone, even the tick & a sender, only if the queue is full \\
+cost & wasted CPU & delay of the whole system & one task, one queue, the copies \\
+suited to & short sections & very short sections & \textbf{slow resources}, like the UART \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Deadlock}
+\srcnote{week 8 notes, ``Tasks that wait for each other'' -- ``Three ways to handle deadlock''; week 8 self-assessment, 10--11}
+
+A \textbf{deadlock} is a set of tasks where each one waits for something that only another one of the set can give. The typical case: two tasks take two locks in \textbf{opposite order}. No error: the tasks stay BLOCKED and the rest goes on.
+
+\textbf{It is not starvation}: a starving task \emph{could} run, but the others always go first, and that is a scheduling problem. A deadlock is solved in the \textbf{synchronization scheme} of the application.
+\begin{rulebox}[The four necessary conditions (Coffman, 1971)]
+\begin{enumerate}
+\item \textbf{Mutual exclusion}: the resource belongs to one task at a time.
+\item \textbf{Hold and wait}: a task holds one while waiting for another.
+\item \textbf{No preemption}: a resource cannot be taken away from its holder.
+\item \textbf{Circular wait}: a circle of tasks, each one waiting for the next.
+\end{enumerate}
+\textbf{All four together} are needed: it is enough to prevent one.
+\end{rulebox}
+
+\subsection*{Resource-allocation graph}
+Circles = tasks, squares = resources. \textbf{Request edge} T $\to$ R (dashed): T waits for R. \textbf{Assignment edge} R $\to$ T: T holds one unit of R.
+\compactfig[0.88]{w8-rag_examples.png}{(a) no cycle. (b) a cycle with single units: deadlock. (c) a cycle, but R has two units: no deadlock.}
+\begin{rulebox}[Method]
+\begin{enumerate}
+\item Write the edges and look for cycles. \textbf{No cycle}: no deadlock.
+\item A cycle and \textbf{a single unit} per resource: \textbf{deadlock}.
+\item A cycle with \textbf{several units}: it is only necessary. Look for a task that can \textbf{finish}; when it finishes it gives everything back; repeat. If they all finish there is no deadlock, and the order you found is the proof.
+\end{enumerate}
+\end{rulebox}
+\textbf{Example.} R has 2 units, S and U one. T1 holds R and waits for S; T2 holds S and waits for U; T3 holds U and waits for R; T4 holds R and waits for nothing. There is the cycle T1 $\to$ S $\to$ T2 $\to$ U $\to$ T3 $\to$ R $\to$ T1, but T4 finishes and releases R: order T4, T3, T2, T1, \textbf{no deadlock}. If T4 waits for U too, nobody can finish: \textbf{deadlock} of all four.
+
+\subsection*{Three strategies}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\textbf{strategy} & \textbf{when} & \textbf{idea} \\
+\midrule
+\textbf{prevention} & when writing the code & make one condition impossible. No run-time cost: the choice of embedded systems \\
+\textbf{avoidance} & at every request & the kernel grants it only if the state stays \textbf{safe}, that is, there is an order in which all tasks finish (\textbf{banker's algorithm}). The maximum needs must be known in advance; FreeRTOS does not do it \\
+\textbf{detection and recovery} & afterwards & find the cycle and break it, by stopping a task or taking a resource away from it \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{Prevention, one condition at a time}:
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+\textbf{condition} & \textbf{how to break it} & \textbf{cost} \\
+\midrule
+mutual exclusion & a single owner: \textbf{gatekeeper} & one task, one queue, the copies \\
+hold and wait & take \textbf{everything together}, or nothing & you must know it in advance; resources held longer \\
+no preemption & if the second lock fails (\textbf{timeout}) \textbf{give back} the first and retry & work to redo; risk of livelock \\
+circular wait & \textbf{lock ordering}: number the mutexes and take them in increasing order & none at run time, but everyone must respect it \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{Why lock ordering works}: in a circle every task waits for a higher number than the one it holds, so $a < b < \dots < z < a$, impossible. What matters is the order of the \textbf{takes}, not of the gives. A task that holds M2 and finds out it needs M1 gives M2 back, takes M1, takes M2 again and \textbf{checks the data again}.
+
+\subsection*{The five philosophers}
+Five philosophers, five forks (one between each pair); two are needed to eat. With \cc{wait(Fi); wait(Fi+1);} if they all take the left one nobody eats: all four conditions hold.
+\compactfig[0.88]{w8-philosophers_fixes.png}{Three fixes: an order on the forks, only four at the table (semaphore at 4), both forks in one step.}
+The first two break \textbf{circular wait}, the third one \textbf{hold and wait}. In general: $n$ philosophers and a semaphore at $n - 1$. With $n$ it is useless.
+
+\section{A real deadlock, and two fixes}
+\srcnote{week 8 notes, ``Try it: two tasks and two mutexes'' -- ``Two fixes, compared''; code \texttt{apps/deadlock.c}; week 8 self-assessment, 12}
+
+W1 takes M1 then M2, W2 takes M2 then M1, with a pause of 1 tick in between: deadlock at tick 1, \textbf{silently}. To notice it you need a \textbf{monitor} task: periodic (100 ticks), with a \textbf{higher} priority than the workers, it compares a progress counter per task with the old value. If nobody moves it prints the task table (\cc{vTaskList}) and who holds the mutexes (\cc{xSemaphoreGetMutexHolder}).
+\begin{itemize}
+\item In the table: X running, R ready, B blocked, S suspended; then priority, minimum free stack \textbf{in words}, number.
+\item ``No progress'' \textbf{does not prove} a deadlock: a long job or starvation give the same result. The request edges are missing.
+\end{itemize}
+\compactfig[0.86]{w8-deadlock_two_runs.png}{Top, opposite orders. Bottom, \cc{DEMO=ordered}: W2 waits for M1 \textbf{without holding anything}, so W1 finishes.}
+\needspace{10\baselineskip}
+\begin{ccode}
+xSemaphoreTake(first, portMAX_DELAY);          /* I hold nothing: ok */
+if (xSemaphoreTake(second, 30) == pdTRUE) {
+    /* work */
+    xSemaphoreGive(second);
+    xSemaphoreGive(first);
+} else {
+    xSemaphoreGive(first);                     /* give the first one back */
+    vTaskDelay(backoff);                       /* 7 per W1, 13 per W2 */
+}
+\end{ccode}
+\textbf{\cc{DEMO=timeout}, what happens}: both timeouts expire at tick 31. W1 runs first and gives M1 back; W2, now awake, \textbf{checks again}, finds M1 free and takes it. Only one timeout line.
+
+\textbf{Why different back-offs?} With the same value they could retry together and fail forever: \textbf{livelock}, that is, tasks that run and retry without getting anything done.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{lock ordering} & \textbf{timeout} \\
+\midrule
+breaks & circular wait & no preemption \\
+can the deadlock start? & never & yes, it ends at the timeout \\
+run-time cost & none & lost time and more code \\
+when & \textbf{always, if you can} & code whose order you do not control \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Message passing}
+\srcnote{week 8 notes, ``Message passing''; week 8 self-assessment, 13}
+
+Instead of sharing memory, the tasks \textbf{communicate} with \cc{send} and \cc{receive}. Three questions:
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+\textbf{naming}: to whom? & \textbf{direct}: you name the task. \textbf{Indirect}: you name an object in between (mailbox, queue); the sender does not know who receives \\
+\textbf{synchronization}: does it wait? & \textbf{synchronous} (blocking) or \textbf{asynchronous} (returns at once). If they both wait: \textbf{rendezvous} \\
+\textbf{buffering}: how many messages? & \textbf{zero} (always a rendezvous), \textbf{bounded} (N slots), \textbf{unbounded} (only a model: memory is finite) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\cc{xQueueSend(q, \&m, portMAX\_DELAY)} on a queue of 8 is \textbf{indirect, bounded, blocking when it is full}; with timeout 0 it is asynchronous. It is not a rendezvous: if there is space it returns without meeting anyone. With several receivers the message goes to only one, chosen by the scheduler.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{shared memory + lock} & \textbf{messages in a queue} \\
+\midrule
+data & one copy, used in place & copied twice \\
+who protects & every task must remember the lock & the kernel \\
+typical mistakes & forgotten lock, race, deadlock & full queue, lost messages, deadlock \\
+choice & \textbf{large data} & \textbf{small messages} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{pitfallbox}
+Messages remove shared variables, \textbf{not deadlocks}: two tasks blocked in \cc{xQueueSend}, each on a full queue that only the other one reads, wait forever.
+\end{pitfallbox}
+
+\section{True or false}
+\begin{truefalse}
+1 & A FreeRTOS binary semaphore can start from 1. & \textbf{False}: it starts from 0. You need \cc{Counting(1, 1)}. \\
+2 & Two gives on an empty binary semaphore leave 2 tokens. & \textbf{False}: the second one is lost. \\
+3 & The branches of a concurrent fork can share a semaphore. & \textbf{False}: one steals the other's token. \\
+4 & Several edges that arrive at the same join can share it. & \textbf{True}. \\
+5 & After an exclusive fork the join does only one wait. & \textbf{True}. \\
+6 & In the bounded buffer swapping the two signals gives a deadlock. & \textbf{False}: swapping the waits does. \\
+7 & In readers-writers \cc{rw} can be a mutex. & \textbf{False}: a different task may release it. \\
+8 & \cc{portMAX\_DELAY} is 0. & \textbf{False}: it is the largest value; 0 = do not wait. \\
+9 & A queue stores a pointer to the item. & \textbf{False}: it makes a copy of it. \\
+10 & A give wakes the task that has waited longest. & \textbf{False}: the most urgent one; on a tie the oldest. \\
+11 & A cycle in the RAG always means deadlock. & \textbf{False}: only with single units. \\
+12 & A timeout on the second lock breaks hold and wait. & \textbf{False}: no preemption. \\
+13 & With lock ordering the order of the gives matters too. & \textbf{False}: only that of the takes. \\
+14 & In a livelock the tasks are BLOCKED forever. & \textbf{False}: they run, but get nothing done. \\
+15 & With message passing deadlock is impossible. & \textbf{False}. \\
+\end{truefalse}
+
+\section{Open questions}
+\qa{1. Why must two tasks that both run in a round never wait on the same semaphore?}{A token has no name. A task that has finished its critical section loops back and can take the token meant for the other task, so one task runs twice and the other never runs, with no error.}
+\qa{2. Explain the three semaphores of the bounded buffer.}{\texttt{empty} counts free slots and starts at N; \texttt{full} counts filled slots and starts at 0; \texttt{mutex} starts at 1 and protects the buffer indexes. The producer waits on \texttt{empty} and then \texttt{mutex}, writes, and signals \texttt{mutex} and \texttt{full}. The consumer is symmetric.}
+\qa{3. What happens if the producer waits on the mutex first?}{When the buffer is full it holds the mutex and sleeps on \texttt{empty}. The consumer needs the mutex to free a slot, so it blocks too: deadlock.}
+\qa{4. How do you choose between a binary semaphore, a counting semaphore, a mutex and a queue?}{A binary semaphore signals an event. A counting semaphore counts events or free resources. A mutex protects shared data and has an owner. A queue passes data between tasks.}
+\qa{5. What is a gatekeeper task, and why is it useful?}{It is the only task that uses a resource; the others send it requests through a queue. No lock is needed, slow work does not delay the senders unless the queue is full, and the resource cannot be part of a deadlock.}
+\qa{6. State the four necessary conditions for deadlock and one way to break each.}{Mutual exclusion: give the resource one owner. Hold and wait: take all resources at once. No preemption: give back what you hold if the next lock fails. Circular wait: take the locks in one global order.}
+\qa{7. Why does lock ordering prevent deadlock?}{In a circular wait every task would hold a lock and wait for one with a higher number. Following the circle, the numbers would have to increase for ever and also return to the first one, which is impossible.}
+\qa{8. Compare prevention, avoidance and detection.}{Prevention makes one condition impossible at design time, with no run-time cost. Avoidance checks each request and grants it only if the state stays safe. Detection lets the deadlock happen, finds it and recovers, which may lose work.}
+\qa{9. What is the difference between deadlock, starvation and livelock?}{In a deadlock the tasks are blocked and can never run again. A starving task could run, but others always go first. In a livelock the tasks keep running and retrying, but make no progress.}
+
+\section{Exercises}
+\exer{1. Add the semaphores}{week 8 notes, ``Add the semaphores (2)'' and ``(4)''}
+For each graph: solution with the minimum number of semaphores, initial values, which ones must be counting.
+\begin{center}
+\includegraphics[width=0.33\textwidth]{images/compacted/w8-ex_add2.png}\hspace{0.08\textwidth}\includegraphics[width=0.27\textwidth]{images/compacted/w8-ex_add4.png}
+\end{center}
+
+\exer{2. The N-shaped graph}{\texttt{synchronization.md}, ex 2}
+Edges A $\to$ C, B $\to$ C, B $\to$ D. Two first tasks and two last ones: A and B restart only when both C \textbf{and} D have finished. (a) An order that is not valid. (b) A solution with 4 semaphores. (c) A student uses a single \cc{s} = 0: A signals once, B twice, C waits twice, D once. Where is the mistake?
+
+\exer{3. Find the error}{\texttt{synchronization.md}, ex 9}
+A $\to$ B \& C, B $\to$ D, C $\to$ D \& E, D $\to$ F, E $\to$ F, restart. To save one, D and E share \cc{sM}: B signals once, C twice, D waits twice, E once. Find a wrong run and write the right solution.
+
+\exer{4. Bounded buffer step by step}{\texttt{synchronization.md}, ex 10}
+N = 2, producers P1 and P2, consumer C, standard code. Every step is the next operation of the task; if it cannot do it, it blocks and retries the next time. Steps: P1, P1, P2, P2, C, P1, P1, P1, P2, P2, C, C, P2, C, C. Which steps block? What is \cc{empty + full} at the end, and why not 2?
+
+\exer{5. Rendezvous}{\texttt{synchronization.md}, ex 12}
+A prints \cc{a} then \cc{x}; B prints \cc{b} then \cc{y}. Make both \cc{a} and \cc{b} come out before \cc{x} and \cc{y}. What happens if each task does the \cc{wait} before the \cc{signal}?
+
+\exer{6. Resource-allocation graph}{\texttt{synchronization.md}, ex 14 and 15}
+(a) Single units. T1 holds R1 and waits for R2; T2 holds R2 and waits for R1; T3 holds R3 and waits for R1; T4 holds R4 and waits for R3. Who is in deadlock, who can finish? (b) S has 1 unit, R has 2. T1 holds R and waits for S; T2 holds S and waits for R; T3 holds R and waits for S. And if R had 3?
+
+\exer{7. Lock order}{\texttt{synchronization.md}, ex 16}
+T1: \cc{take(A); take(B)}. T2: \cc{take(B); take(C)}. T3: \cc{take(C); take(A)}. A run that deadlocks. Is there a numbering? Change only one task.
+
+\exer{8. Deadlock with queues}{\texttt{synchronization.md}, ex 18}
+\cc{Q12} and \cc{Q21}, 1 slot each. A: \cc{send(Q12); send(Q12); receive(Q21)}. B: \cc{send(Q21); send(Q21); receive(Q12)}. Deadlock? And with 2 slots? How do you fix it with 1?
+
+\exer{9. Queues and timeouts}{like week 8 self-assessment, 6 and 9}
+10 ms tick. (a) A task calls \cc{xSemaphoreTake(s, pdMS\_TO\_TICKS(200))} at tick 40. If nobody gives \cc{s}, when does it return and with which value? And if a give arrives at tick 47? (b) Queue of 2, a producer that from tick 0 does a send and then \cc{vTaskDelay(1)}, a consumer that receives at 4, 8, 12, \dots At which ticks do items 1--5 enter?
+
+\subsection*{Solutions}
+\soln{1}{\textbf{First graph} (Q always runs, together with one of R and S), 4 semaphores: 5 tasks, R and S count as one.}
+\begin{ccode}
+semaphore sP = 1, sQ = 0, sX = 0, sT = 0;       /* sT: Counting(2, 0) */
+P: for ever: wait(sP);            CS P;  signal(sQ); signal(sX);
+Q: for ever: wait(sQ);            CS Q;  signal(sT);
+R: for ever: wait(sX);            CS R;  signal(sT);        /* S: the same */
+T: for ever: wait(sT); wait(sT);  CS T;  signal(sP);
+\end{ccode}
+T waits \textbf{twice} even though three tasks signal: only two run in a round. \textbf{Second graph} (two first tasks), 5 semaphores:
+\begin{ccode}
+semaphore sA = 1, sB = 1, sC = 0, sX = 0, sF = 0;   /* sC: Counting(2, 0) */
+A: for ever: wait(sA);            CS A;  signal(sC);
+B: for ever: wait(sB);            CS B;  signal(sC);
+C: for ever: wait(sC); wait(sC);  CS C;  signal(sX);
+D: for ever: wait(sX);            CS D;  signal(sF);        /* E: the same */
+F: for ever: wait(sF);            CS F;  signal(sA); signal(sB);
+\end{ccode}
+\needspace{9\baselineskip}
+\soln{2}{(a) A D B C: D runs before B. (b) A and B receive \textbf{two} restarts each, so they start from 2:}
+\begin{ccode}
+semaphore sA = 2, sB = 2, sC = 0, sD = 0;
+A: for ever: wait(sA); wait(sA);  CS A;  signal(sC);
+B: for ever: wait(sB); wait(sB);  CS B;  signal(sC); signal(sD);
+C: for ever: wait(sC); wait(sC);  CS C;  signal(sA); signal(sB);
+D: for ever: wait(sD);            CS D;  signal(sA); signal(sB);
+\end{ccode}
+In FreeRTOS \cc{sA = Counting(3, 2)}: in the round B D A C, D gives its token before A has taken the first two. \cc{sB = Counting(2, 2)}, \cc{sC = Counting(2, 0)}, \cc{sD} binary. (c) D can take A's token and enter before B, or C can take both of B's and enter before A.\par
+\soln{3}{Run: A, B; E takes the token that B had given for D and enters before C (it breaks C $\to$ E). You need 6 semaphores, one per task: B does \cc{signal(sD)}; C does \cc{signal(sD); signal(sE)}; D waits twice on \cc{sD}, E once on \cc{sE}, F twice on \cc{sF}. \cc{sD} and \cc{sF}: \cc{Counting(2, 0)}.}
+\soln{4}{The steps that block are \textbf{4} (P2 on \cc{mutex}), \textbf{5} (C on \cc{full}: P1 has not signalled yet) and \textbf{12} (C on \cc{mutex}, which is P2's). At the end \cc{empty} = \cc{full} = 0: C is reading one slot, the other contains the item of P2, which has not done \cc{signal(full)} yet.}
+\soln{5}{\cc{sa} = \cc{sb} = 0. A: \cc{print a; signal(sa); wait(sb); print x}. B: \cc{print b; signal(sb); wait(sa); print y}. Outputs: abxy, abyx, baxy, bayx. With the \cc{wait} first, each one waits for a token that the other gives only after its own wait: \textbf{deadlock}.}
+\soln{6}{(a) Cycle T1 $\to$ R2 $\to$ T2 $\to$ R1 $\to$ T1: deadlock of T1 and T2. T3 and T4 are outside the cycle but they wait, directly or not, for a resource that will never come back: \textbf{nobody finishes}. (b) With 2 units, deadlock: none is free, T1 and T3 wait for S, T2 waits for R. With 3 no: T2 takes the third one, finishes and releases S, then T1 and T3.}
+\soln{7}{T1 takes A, T2 B, T3 C: each one asks for the next. No numbering: it would need A $<$ B $<$ C $<$ A. Change T3 to \cc{take(A); take(C)}: with A = 1, B = 2, C = 3 they are all increasing.}
+\soln{8}{\textbf{Yes, in every run}: each one blocks in its second send and only the other could empty the queue. With 2 slots no. With 1 slot: B does its \cc{receive} \textbf{before the second send}, so A's second send can complete and the circular wait is broken.}
+\soln{9}{(a) 20 ticks: at tick \textbf{60}, \cc{pdFALSE}. With the give at 47 it returns \cc{pdTRUE} as soon as the task runs, without waiting for the end. (b) 1 and 2 at \textbf{0} and \textbf{1}; 3 is attempted at 2 and enters at \textbf{4}; 4 is attempted at 5 and enters at \textbf{8}; 5 at \textbf{12}.}
+
+\begin{reviewsheet}
+\fsec{Precedence graph}
+safe method & one semaphore at 0 for every edge, at 1 for every restart edge. \cc{wait} on the incoming ones, \cc{signal} on the outgoing ones \\
+minimum & one semaphore per task; the branches of an \textbf{exclusive} fork share one \\
+concurrent fork & A signals to all; the join waits for all (accumulated tokens: counting) \\
+exclusive fork & A signals once; the join waits \textbf{once} \\
+\fseg{Classic problems}
+bounded buffer & \cc{empty} = N, \cc{full} = 0, \cc{mutex} = 1. \textbf{The counter first, then the mutex} \\
+swaps & two \cc{wait}s swapped: deadlock. Two \cc{signal}s swapped: harmless \\
+readers--writers & the first reader takes \cc{rw}, the last one releases it; the counter is protected by a mutex \\
+\fseg{FreeRTOS}
+binary & starts \textbf{empty}, maximum 1: a second give is lost \\
+counting & \cc{xSemaphoreCreateCounting(max, initial)} \\
+mutex & starts free, has an owner and inheritance; never from an interrupt \\
+queue & copies the data; blocks if full or empty. Timeout: 0, $n$ ticks, \cc{portMAX\_DELAY} \\
+return value & with a finite timeout \textbf{check it}: on failure no resource and no give \\
+gatekeeper & only one task uses the resource, the others send it messages \\
+\fseg{Deadlock}
+four conditions & mutual exclusion, hold and wait, no preemption, circular wait: \textbf{all} are needed \\
+graph & no cycle: no. A cycle with single units: yes. With several units: look for a task that can finish \\
+fixes & a single lock order; or timeout, release everything and retry \\
+\end{reviewsheet}
+\end{compact}

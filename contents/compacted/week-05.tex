@@ -1,0 +1,531 @@
+\begin{compact}{5}
+\chapter{Scheduling, part 1}
+
+Three blocks: (1) \textbf{ideas}: task states and three algorithms, FCFS, round robin and priority; (2) \textbf{mechanism}: how scratch-OS really performs a context switch; (3) \textbf{real-time}: deadlines, utilisation and timeline scheduling. Block 1 and timeline scheduling give Gantt exercises; block 2 gives theory and code-reading questions.
+
+\section{Tasks, states and transitions}
+\srcnote{week 5 notes, Unit 1, ``Program, process and task'', ``Task states''; week 5 self-assessment, 1}
+
+\textbf{Program}: code at rest. \textbf{Process}: a program in execution (code, data, stack, CPU state). Embedded \textbf{task}: it has its own stack and registers, but lives in a single executable with the kernel, without a private address space. With one CPU the kernel \textbf{alternates} the tasks: each change is a \textbf{context switch}, and the \textbf{scheduler} decides whose turn it is.
+
+\begin{center}
+\begin{tikzpicture}[st/.style={draw, rounded corners, fill=blue!7, minimum width=2.3cm, minimum height=0.75cm, font=\bfseries\small}, >=Stealth, font=\footnotesize]
+\node[st] (r) at (0,0) {RUNNING}; \node[st] (y) at (-3.6,-2) {READY}; \node[st] (b) at (3.6,-2) {BLOCKED}; \node[st] (f) at (4.9,0) {FINISHED};
+\draw[->] (y) to[bend left=18] node[above left] {the scheduler picks it} (r);
+\draw[->] (r) to[bend left=18] node[below right=-2pt and 0pt] {preemption, yield} (y);
+\draw[->] (r) -- node[above] {exit} (f);
+\draw[->] (r) to[bend left=18] node[right=2pt] {waits (delay, data)} (b);
+\draw[->] (b) -- node[below] {the event arrives} (y);
+\end{tikzpicture}
+\end{center}
+\begin{itemize}
+\item \textbf{RUNNING}: has the CPU, at most \textbf{one} per core. \textbf{READY}: only misses the CPU. \textbf{BLOCKED}: waits for an event, the CPU would be of no use to it. \textbf{FINISHED}: it called \cc{exit}.
+\item \textbf{From BLOCKED a task goes only to READY, never directly to RUNNING}: the CPU belongs to another task, and the scheduler decides who gets it.
+\item With $N$ unfinished tasks and $M$ blocked: 1 RUNNING, $N - M - 1$ READY.
+\end{itemize}
+\textbf{Two shapes of task}: \textbf{run to completion} (setup, work, end) or \textbf{infinite loop} (setup, then forever: wait for an event, work), the most common one in embedded systems.
+
+\subsection*{The TCB}
+The \textbf{Task Control Block} is the record that lets the kernel stop a task and resume it. It contains: the \textbf{saved stack pointer}, the \textbf{state}, the \textbf{identity} (name, function, stack and partition limits), the \textbf{scheduling information} (priority, wake tick) and the pointer to the next TCB, to build queues. The registers are \textbf{not} in the TCB, but on the task's stack.
+
+\section{When the scheduler runs}
+\srcnote{week 5 notes, ``When does the scheduler run?'', ``Preemptive vs cooperative'', ``Exercise: follow two tasks''; week 5 self-assessment, 1--2}
+
+The scheduler \textbf{is not a task}: it is a kernel function, called at boot and at four \textbf{activation points}.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\textbf{event} & \textbf{transition} & \\
+\midrule
+\textbf{timer tick} & RUNNING $\to$ READY & the only one that comes \textbf{from outside}. If the time slice is over, the kernel takes the CPU away. It also wakes the tasks whose delay has expired \\
+\textbf{blocking call} & RUNNING $\to$ BLOCKED & delay, data not ready, I/O \\
+\textbf{yield} & RUNNING $\to$ READY & the task gives up the CPU voluntarily \\
+\textbf{exit} & RUNNING $\to$ FINISHED & \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+& \textbf{preemptive} & \textbf{cooperative} \\
+\midrule
+who takes the CPU away & the kernel, at the tick, at \textbf{any instruction} & nobody: the task keeps it until it blocks, yields or exits \\
+pros & responsive, one task cannot freeze the others & simple, a task is never stopped halfway \\
+cons & \textbf{shared data} must be protected & an infinite loop \textbf{freezes everything} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{An interrupt does not mean preemption}: in a cooperative system too an interrupt stops the task for a moment, but then the same task resumes.
+
+\begin{pitfallbox}[Two pitfalls of the ``follow the tasks'' exercises]
+\begin{itemize}
+\item \textbf{The end of the slice is not always a preemption}: if nobody else is READY, the running task continues with a new slice.
+\item \textbf{Waking up is not running}: when A's delay ends, A becomes READY and waits for the next activation point.
+\end{itemize}
+\end{pitfallbox}
+
+\section{Metrics and conventions}
+\srcnote{week 5 notes, ``Scheduling criteria'', ``Exercise conventions''; \texttt{Exam.md}, ``Conventions'' and ``Answer format''}
+
+A job arrives at $a$, needs $C$, starts at $s$ and finishes at $f$.
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l l L@{}}
+\toprule
+\textbf{metric} & \textbf{formula} & \textbf{key} & \\
+\midrule
+turnaround & $f - a$ & \cc{TA\_A}, \cc{avgTA} & from the request to the end \\
+waiting & $f - a - C$ & \cc{W\_A}, \cc{avgW} & time spent READY \\
+response & $s - a$ & & from the arrival to the first execution \\
+CPU utilisation & busy slots / total & & \\
+throughput & finished jobs / time & & \\
+fairness & & & nobody waits forever, similar shares \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{rulebox}[The rules that decide a slot]
+\begin{enumerate}
+\item Slot $t$ goes from $t$ to $t+1$: a task running in slots 0--5 finishes at \textbf{6}.
+\item \textbf{Ties}: the running task \textbf{keeps the CPU}; if none of the tied tasks is running, the \textbf{lowest letter} wins.
+\item \textbf{Priority}: higher number = higher priority.
+\item \textbf{Round robin}: a job that arrives \textbf{at the instant} the quantum expires enters the queue \textbf{before} the task taken off the CPU.
+\item The cost of a context switch is zero, unless given.
+\end{enumerate}
+\end{rulebox}
+\textbf{Mind the name}: in real-time (section \ref{w05:rt}) \emph{response time} is $f - a$, that is, the turnaround.
+
+\section{FCFS}
+\srcnote{week 5 notes, ``First-Come, First-Served (FCFS)''; week 5 self-assessment, 3; scheduling exercises 1--2}
+
+Jobs run in arrival order, each one to the end. \textbf{Non-preemptive}, a single queue.
+
+\textbf{Example.} A (0,\,4), B (2,\,3), C (3,\,1), D (9,\,2), written as (arrival, $C$).
+\Gantt[arr={A/0,B/2,C/3,D/9}]{A,B,C,D}{AAAABBBC.DD}
+\begin{center}\small
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+& $a$ & $C$ & $s$ & $f$ & $TA = f - a$ & $W = TA - C$ & $s - a$ \\
+\midrule
+A & 0 & 4 & 0 & 4 & 4 & 0 & 0 \\
+B & 2 & 3 & 4 & 7 & 5 & 2 & 2 \\
+C & 3 & 1 & 7 & 8 & 5 & 4 & 4 \\
+D & 9 & 2 & 9 & 11 & 2 & 0 & 0 \\
+\midrule
+average & & & & & 4 & 1.5 & 1.5 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Slot 8 is idle: \cc{schedule=AAAABBBC.DD}. Utilisation $10/11 = 91\%$. In FCFS waiting and response \textbf{coincide}: a job that starts never stops.
+
+\textbf{Convoy effect}: short jobs wait behind a long one. With A\,=\,6, B\,=\,2, C\,=\,1 arriving at 0, 1, 2 the average waiting time is \textbf{3.67}; with the same jobs in reverse order (the long one last) it is \textbf{0.33}. Same work, same end.
+
+\section{Round robin}
+\srcnote{week 5 notes, ``Round Robin (RR)'', ``Quantum size and context-switch overhead''; week 5 self-assessment, 4 and 6; scheduling exercises 3--4}
+
+FIFO queue. The head runs for at most one \textbf{quantum} $q$. If the quantum expires, the job goes to the back; if it finishes or blocks earlier, the next one starts \textbf{at once} with a new quantum. With $n$ ready tasks, the wait between two turns is at most $(n-1)\,q$.
+
+\begin{rulebox}[Method: write the queue at every decision]
+At every end of turn: (1) add to the queue the jobs that arrived \textbf{up to and including that instant}, in arrival order; (2) then, if it has not finished, the job just taken off; (3) the head runs for $\min(q, \text{remaining work})$.
+\end{rulebox}
+\textbf{Example}, $q = 2$: A (0,\,5), B (1,\,3), C (2,\,1), D (4,\,2).
+\Gantt[arr={A/0,B/1,C/2,D/4}]{A,B,C,D}{AABBCAADDBA}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}c l L@{}}
+\toprule
+$t$ & \textbf{queue} (head on the left) & \textbf{why} \\
+\midrule
+0 & A & \\
+2 & B C A & A's quantum expired. C arrives \textbf{exactly at 2}: it enters before A \\
+4 & C A D B & B's quantum expired, D arrives at 4: it enters before B \\
+5 & A D B & C finished after 1 unit: the next one starts at once \\
+7 & D B A & \\
+9 & B A & D has finished \\
+10 & A & \\
+\bottomrule
+\end{tabularx}
+\end{center}
+$f$ = 11, 10, 5, 9. $TA$ = 11, 9, 3, 5 (average 7). $W$ = 6, 6, 2, 3 (average 4.25). Response = 0, 1, 2, 3 (average 1.5).
+
+\subsection*{Choosing the quantum, and overhead}
+\begin{itemize}
+\item \textbf{Small}: better response, many switches. \textbf{Large}: few switches, long waits; with $q$ longer than every job it becomes \textbf{FCFS}. No quantum is the best for all the metrics.
+\item The switch is lost work: registers, scheduler, MPU, plus cache and TLB full of the other task's data.
+\end{itemize}
+\begin{rulebox}[Overhead, with a switch $s$ after every quantum]
+\[ \text{overhead} = \frac{s}{q + s} \qquad\qquad \text{overhead} \le x \iff q \ge s\,\frac{1-x}{x} \]
+Maximum wait between two turns, with $n$ tasks: $(n-1)(q+s)$.
+\end{rulebox}
+With $s = 20\,\mu$s: $q = 1$ ms gives $20/1020 = 1.96\%$; $q = 100\,\mu$s gives $16.7\%$; to stay within 1\% you need $q \ge 99 \cdot 20 = 1980\,\mu$s, within 5\% $q \ge 19 \cdot 20 = 380\,\mu$s. Five tasks with $q = 10$ ms: maximum wait $4 \cdot 10.02 = 40.08$ ms.
+
+\section{Priority, starvation and aging}
+\srcnote{week 5 notes, ``Priority-based scheduling'', ``Starvation and aging''; week 5 self-assessment, 5; scheduling exercises 5--6}
+
+The READY task with the \textbf{highest priority} always runs. It is \textbf{preemptive}: a job with \textbf{strictly} higher priority takes the CPU at once, one with equal priority does not. Priorities are \textbf{static} (fixed at creation) or \textbf{dynamic} (the kernel changes them). FreeRTOS uses priorities, with round robin among equals.
+
+\textbf{Example.} (arrival, $C$, priority): A (0,\,4,\,1), B (1,\,2,\,3), C (2,\,2,\,3), D (3,\,1,\,2).
+\Gantt[arr={A/0,B/1,C/2,D/3}]{A,B,C,D}{ABBCCDAAA}
+\begin{itemize}
+\item $t = 1$: B (3) beats A (1) and preempts it. \quad $t = 2$: C (3) ties with B, which \textbf{is running} and stays.
+\item $t = 3$: B has finished, it is C's turn. D (2) is lower. \quad $t = 5$: D. \quad $t = 6$: only A is left.
+\end{itemize}
+$W$ = 5, 0, 1, 2 (average 2). $TA$ = 9, 2, 3, 3 (average 4.25).
+
+\textbf{Starvation}: if more important work keeps arriving, a low-priority task may \textbf{never} run. In FCFS and round robin it cannot happen. Fix: \textbf{aging}, that is, the priority grows with the waiting time and goes back to its initial value after the task has run. In a real-time system starvation is often a design error.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l c L L L@{}}
+\toprule
+& \textbf{preemptive} & \textbf{pros} & \textbf{cons} & \textbf{starvation} \\
+\midrule
+FCFS & no & very simple & convoy effect & no \\
+round robin & yes & bounded wait & choice of the quantum, overhead & no \\
+priority & yes & important tasks first & & \textbf{yes}, without aging \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\needspace{20\baselineskip}
+\section{The context switch in scratch-OS}
+\srcnote{week 5 notes, Unit 2, ``What must be saved to pause a task'', ``Who does the switch? PendSV'', ``The switch, step by step''; week 5 self-assessment, 7 and 9}
+
+\subsection*{What is saved, and by whom}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}L L L@{}}
+\toprule
+\textbf{what} & \textbf{by whom, where} & \textbf{who restores it} \\
+\midrule
+r0--r3, r12, lr, pc, xPSR & the \textbf{CPU} on exception entry, on the task's stack (PSP) & the CPU on exception return \\
+r4--r11 & \textbf{PendSV} (\cc{stmdb}), on the same stack, just below & PendSV (\cc{ldmia}) \\
+stack pointer & PendSV, in the \textbf{TCB} (\cc{tcb->sp}) & PendSV (\cc{msr psp}) \\
+memory rights & not saved: recomputed from the TCB & \cc{task\_switch\_context} (MPU region 1) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+The CPU does not save r4--r11 because by the C rules every function gives them back intact: for an ordinary interrupt that is enough. But a switch returns \textbf{into another task}, which wants its own. The only thing saved outside the stack is the stack pointer.
+
+\subsection*{Why PendSV}
+Both the tick and a system call may need a switch. Instead of repeating the code in every handler, whoever wants a switch \textbf{requests} it and only one handler \textbf{performs} it.
+\begin{itemize}
+\item \textbf{Requesting}: \cc{task\_request\_switch()} writes \cc{PENDSVSET} (bit 28) in \cc{ICSR} (\cc{0xE000ED04}). Two requests together cause a single switch.
+\item \textbf{Priority}: faults \cc{0x00}, SVCall \cc{0x80}, UART \cc{0xC0}, \textbf{SysTick and PendSV \cc{0xE0}}, the least urgent. PendSV never interrupts a handler: it is \textbf{tail-chained} as soon as the last handler ends, before returning to the task.
+\item \textbf{Consequences}: PendSV always interrupts a \textbf{task}, so PSP is that task's stack. And a tick cannot cut a switch in half, because it has the same priority. A switch done inside SysTick, instead, could interrupt a device handler and make it return into the wrong task.
+\end{itemize}
+\compactfig{w5-pendsv_paths.png}{The two paths: the tick and a system call \textbf{request} the switch, PendSV \textbf{performs} it.}
+
+\subsection*{\texttt{PendSV\_Handler}, 13 instructions}
+\begin{asmcode}
+PendSV_Handler:
+    mrs   r0, psp             /* old task's stack */
+    stmdb r0!, {r4-r11}       /* push 8 registers, r0 goes down by 32 bytes */
+    ldr   r1, =tcb_current
+    ldr   r2, [r1]
+    str   r0, [r2]            /* tcb_current->sp = r0 (sp is at offset 0) */
+    bl    task_switch_context /* C: picks the next one, moves the MPU */
+    ldr   r1, =tcb_current
+    ldr   r2, [r1]            /* read again: now it is the new task */
+    ldr   r0, [r2]            /* r0 = its sp */
+    ldmia r0!, {r4-r11}
+    msr   psp, r0             /* PSP points to the new task's hw frame */
+    ldr   r0, =0xFFFFFFFD     /* Thread mode, PSP */
+    bx    r0                  /* the CPU pops the hw frame: it resumes */
+\end{asmcode}
+\compactfig{w5-pendsv_steps.png}{The first switch, at tick 5, with the addresses read in gdb. \cc{A.sp} = \cc{0x200003B8} $-$ 32 = \cc{0x20000398}.}
+
+\begin{itemize}
+\item \textbf{Why \cc{sp} is the first field of \cc{struct tcb}}: assembly does not know the fields, it reads and writes at offset 0. If you moved it, the C code would compile without warnings and the switch would load another field (the name) as the stack: crash.
+\item \textbf{Calling C from PendSV is safe}: r0--r3 and r12 are already in the hardware frame, r4--r11 have just been saved.
+\item \textbf{The \cc{lr} on entry is not saved}: every task returns to Thread mode on PSP, so the value is always \cc{0xFFFFFFFD}.
+\item \textbf{\cc{CONTROL} is not touched}: \cc{nPRIV} stays 1, all the tasks are unprivileged.
+\end{itemize}
+
+\subsection*{The first run: the fake frame}
+\srcnote{week 5 notes, ``The first run of a task: a fake frame''; week 5 self-assessment, 8}
+A task that never started must look like a task \textbf{just taken off the CPU}. At boot \cc{task\_init\_stack} writes \textbf{16 words (64 bytes)} on every stack: 8 of hardware frame (\cc{pc} = task function, \cc{lr} = \cc{task\_exit}, \cc{xPSR} = \cc{0x01000000}, the Thumb bit) and, below them, 8 zeros for r4--r11. So \cc{sp = stack\_top - 64}: for B \cc{0x20001400 - 0x40 = 0x200013C0}. This way the first switch to B is identical to all the others.
+
+Only \textbf{A}, the very first one, enters differently: \cc{task\_start\_first} (from \cc{svc \#5}) sets \cc{PSP = sp + 8 words}, skipping the zeros, sets \cc{nPRIV} and returns.
+
+\section{Choosing the next task and counting ticks}
+\srcnote{week 5 notes, ``Inspect: task\_switch\_context'', ``SysTick, the time slice and task\_increment\_tick'', ``The idle task''; week 5 self-assessment, 10--11}
+\compactfig{w5-u2_scheduler_logic.png}{The scheduler in two functions: on the left the tick, which \textbf{requests}; on the right the choice, inside PendSV.}
+
+\textbf{\cc{task\_switch\_context}}: round robin \textbf{without a queue}, the task table is the circle.
+\begin{enumerate}
+\item If the old task was RUNNING, it becomes READY.
+\item It tries \cc{(rr\_last + k) \% NUM\_APP\_TASKS} for $k = 1, 2$ and takes the first READY one.
+\item If there is none: \textbf{idle}, and \cc{rr\_last} does not change.
+\item RUNNING, \cc{quantum\_left = QUANTUM}, updates \cc{tcb\_current}, moves \textbf{MPU region 1} to the new partition.
+\end{enumerate}
+If A's quantum ends and B is BLOCKED, A is chosen again but the cost of the switch \textbf{has already been paid}.
+
+\begin{ccode}
+void task_increment_tick(void) {     /* from SysTick, every 10 ms */
+    tick_count++;
+    if (tcb_current == 0) return;          /* no task started */
+    int woke = 0;
+    for (unsigned i = 0; i < NUM_APP_TASKS; i++)
+        if (tasks[i].state == TASK_BLOCKED
+            && (int32_t)(tick_count - tasks[i].wake_tick) >= 0) {
+            tasks[i].state = TASK_READY; woke = 1;   /* only READY */
+        }
+    if (tcb_current == IDLE_TCB) {         /* idle gives way at once */
+        if (woke) task_request_switch();
+        return;
+    }
+#if QUANTUM > 0
+    if (--quantum_left == 0) task_request_switch();
+#endif
+}
+\end{ccode}
+\begin{itemize}
+\item The quantum is counted in ticks, so it is a \textbf{multiple of the tick}: \cc{QUANTUM} = 5 with a 10 ms tick makes 50 ms. It starts when the task gets the CPU, it does not follow a global grid.
+\item \cc{(int32\_t)(tick\_count - wake\_tick) >= 0} works even when the counter wraps to 0 (after $2^{32}$ ticks, about 497 days). The direct comparison \cc{>=} does not.
+\item \cc{QUANTUM = 0} removes the slice code: a \textbf{cooperative} scheduler.
+\end{itemize}
+
+\subsection*{The idle task}
+The CPU must always execute something. When no task is READY, \cc{idle\_task} runs: an infinite loop of \textbf{\cc{wfi}}, which stops the core until the next interrupt and saves energy. It is an ordinary task, with its own stack and partition, but it is not in the circle and has no quantum. \textbf{It cannot be a loop in the kernel}: a handler that never ends would block SysTick and PendSV, so no tick, no wake-ups and no switches.
+
+\section{Giving up the CPU: yield, delay, delay until}
+\srcnote{week 5 notes, ``Giving the CPU away: yield, delay, delay until, exit'', ``Try it: delays and the idle task''}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\cc{task\_yield()} & \cc{svc \#6} & stays READY, goes to the end of the circle \\
+\cc{task\_delay(n)} & \cc{svc \#7} & BLOCKED until \textbf{now} + $n$ ticks. \cc{delay(0)} = yield \\
+\cc{task\_delay\_until(\&last, T)} & \cc{svc \#8} & BLOCKED until \textbf{\cc{last} + T}, and \cc{last} advances by T \\
+\cc{exit} & \cc{svc \#4} & FINISHED, never chosen again \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{A periodic task uses \cc{delay\_until}.} With ``work, then \cc{delay(10)}'' the period is work + 10 + waits: the task \textbf{drifts}. \cc{delay\_until} counts from the previous wake-up, so the period stays exact (as long as the work is shorter than T).
+\compactfig{w5-delay_idle.png}{A with \cc{delay(10)} and 1 tick of work starts at 0, 11, 22, 33: it drifts. B with \cc{delay\_until}, period 6, starts at 7, 13, 19, 25. Idle runs in the gaps.}
+\begin{itemize}
+\item In \cc{delay\_until} the kernel \textbf{writes} \cc{*last}: first it checks that the address is in the caller's partition and aligned to 4.
+\item If the wake-up time is already past, the task \textbf{does not block} and catches up; \cc{last} advances anyway, so the grid stays the same.
+\end{itemize}
+
+\subsection*{The experiments and the trace}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+\cc{make run} & quantum 5: A and B alternate every 5 ticks, A finishes at 32, B at 44, 7 switches \\
+\cc{QUANTUM=2} & A finishes at 40, B at 50, 21 switches: more overhead \\
+\cc{DEMO=rogue} & B writes \cc{uptime\_ms} after a switch: MemManage \cc{0x82}, isolation holds \\
+\cc{DEMO=coop} & \cc{QUANTUM} = 0 and no yield: B never runs. A yield is needed in the loops of \textbf{both} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+The \textbf{trace} records every switch as \cc{\{tick, from, to\}} (8 bytes: 6 plus 2 of padding) in a 64-entry ring buffer in RAM, and prints it \textbf{afterwards}: a \cc{printf} inside the switch would change the schedule you want to observe. When the buffer is full, the new record overwrites the \textbf{oldest} one, which is at \cc{count \% 64}.
+
+\section{Real-time: correct and on time}\label{w05:rt}
+\srcnote{week 5 notes, Unit 3, ``Real-time systems'' -- ``Periodic, sporadic and aperiodic tasks''; week 5 self-assessment, 12 and 16}
+
+A \textbf{real-time} system must give the right result \textbf{within a deadline} fixed in advance. A right result that is late is an error. \textbf{Real-time does not mean fast}: a fast system improves an \textbf{average}, a real-time system \textbf{guarantees every single job}, in the worst case.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+\textbf{deadline} & \textbf{if you miss it} & \textbf{examples} \\
+\midrule
+\textbf{hard} & catastrophic consequences & airbag, brakes, pacemaker, drone motors \\
+\textbf{firm} & the result is useless and is thrown away, no damage & video call frame, audio sample, GPS position \\
+\textbf{soft} & the result is still useful, only worse & step counter, spell checker, web page \\
+\bottomrule
+\end{tabularx}
+\end{center}
+What matters is the \textbf{consequence}, not how short the deadline is. For hard deadlines you must \textbf{prove} in advance that they will be met: tests only show the cases you tried.
+\begin{pitfallbox}[The video frame: firm or soft?]
+The prof's material gives two answers. In the lecture notes (week 5, ``Exercise: hard, firm or soft?'') the frame of a \textbf{live stream} is \textbf{firm}: when late, it is discarded. In the self-assessment (week 5, 12b) the frame of a \textbf{video player} is \textbf{soft}: when late you see a stutter, but it is still useful. So always write \textbf{what happens to the late result}: thrown away = firm, used anyway = soft.
+\end{pitfallbox}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+\textbf{task} & \textbf{job release} & \textbf{example and guarantee} \\
+\midrule
+\textbf{periodic} & every $T$, from a timer & temperature every 25 ms. Everything can be proved in advance \\
+\textbf{sporadic} & from events, but with a \textbf{minimum interval} & one engine revolution: at 6000 RPM at least 10 ms. Worst case: periodic with $T$ = minimum interval \\
+\textbf{aperiodic} & from events, \textbf{no} minimum interval & a button. No guarantee \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{Polling} turns an event into a periodic task: predictable, but it wastes CPU. An interrupt is efficient, but unpredictable.
+
+\section{Model, notation, utilisation}
+\srcnote{week 5 notes, ``The task model'', ``Timing parameters and notation'', ``Utilisation'', ``Hyperperiod'', ``Why the worst-case execution time?''; week 5 self-assessment, 13}
+
+\textbf{Assumptions}: a fixed number of tasks, all periodic, \textbf{independent}, $D = T$, known WCET, zero overhead, one CPU. If one of them fails, the guarantees no longer hold.
+\begin{center}
+\begin{tikzpicture}[x=0.62cm, y=0.8cm, >=Stealth, font=\footnotesize]
+\draw[->] (0,0) -- (12,0) node[right] {$t$};
+\foreach \t in {0,2,...,10} \draw (\t,0) -- (\t,-0.08) node[below, font=\scriptsize] {\t};
+\fill[gA!75] (3,0) rectangle (4,0.6); \fill[gA!75] (5,0) rectangle (7,0.6); \fill[black!12] (4,0) rectangle (5,0.6);
+\draw[->, thick] (2,0) -- (2,1.1) node[above] {$a = 2$}; \draw[->, thick, red!70!black] (10,1.1) node[above] {$d = 10$} -- (10,0);
+\node[above] at (3.2,0.6) {$s = 3$}; \node[above] at (7,0.6) {$f = 7$};
+\draw[<->] (2,-0.75) -- node[below] {$R = f - a = 5$} (7,-0.75); \draw[<->] (7,-0.75) -- node[below] {$L = f - d = -3$} (10,-0.75);
+\end{tikzpicture}
+\end{center}
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+release of job $k$ & $a = \Phi + (k-1)\,T$, where $\Phi$ is the \textbf{phase} (0 if not given) \\
+absolute deadline & $d = a + D$; with $D = T$ it is the next release \\
+response time & $R = f - a$. Deadline met if $R \le D$ \\
+lateness & $L = f - d$: negative if early, 0 if just on time, positive if late \\
+careful & in general $f \ne s + C$, because the job can be interrupted \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{rulebox}[Utilisation and hyperperiod]
+\[ U = \sum_i \frac{C_i}{T_i} \qquad\qquad H = \mathrm{LCM}(T_1, \dots, T_n) \]
+\begin{itemize}
+\item $U > 1$: \textbf{no algorithm} can make it on one CPU. Stop there.
+\item $U \le 1$: \textbf{necessary, not sufficient}.
+\item The schedule repeats every $H$: draw only $[0, H)$, with $H/T_i$ jobs for each task.
+\end{itemize}
+\end{rulebox}
+\textbf{Example}: A (2,\,4), B (1,\,8), C (1,\,12). $U = 12/24 + 3/24 + 2/24 = 17/24 = 0.708$. $H = 24$, with 6, 3 and 2 jobs. $B_2$ runs from 10 to 11: $a = 8$, $d = 16$, $R = 3$, $L = -5$.
+
+\textbf{Why the WCET} (worst-case execution time): the guarantee must hold for every job, and with the average it would be the rare long job that misses its deadline. Finding it exactly is impossible for complex programs: you measure or analyse it, and add a margin that you pay for in wasted CPU.
+
+\section{Timeline scheduling (cyclic executive)}
+\srcnote{week 5 notes, ``Timeline scheduling''; week 5 self-assessment, 14--16; scheduling exercises 7--8}
+
+The schedule is computed \textbf{offline} and becomes a fixed table. At run time a timer marks the start of each frame, and nobody decides anything.
+
+\begin{rulebox}[Building the table]
+\begin{enumerate}
+\item \textbf{Minor cycle} (frame) = \textbf{GCD} of the periods. \textbf{Major cycle} = \textbf{LCM} = $H$. Frames to fill: LCM / GCD.
+\item In each frame take the jobs already released and not yet done, \textbf{shortest period first} (on a tie, lowest letter), one after the other from the first free slot.
+\item A job is placed only if it \textbf{fits entirely}: it never crosses the frame boundary. If it does not fit it waits, but \textbf{the next ones are still tried}.
+\item No preemption. The rest of the frame is idle.
+\item \textbf{Feasible} if every job is in a frame that ends by its deadline.
+\end{enumerate}
+\end{rulebox}
+\textbf{Example.} A (2,\,5), B (2,\,10), C (2,\,20): $U = 0.7$, frames of 5, $H = 20$, 4 frames.
+\Gantt[rel={A/5,B/10,C/20}, max=0.55, step=5]{A,B,C}{AABB.AACC.AABB.AA...}
+Frame 0: $A_1$, $B_1$, 1 slot is left and $C_1$ (2) does not fit. Frame 1: $A_2$, then $C_1$. Frame 2: $A_3$, $B_2$. Frame 3: $A_4$. \cc{feasible=yes}, \cc{first\_miss=none}.
+
+\subsection*{When the frame is too small}
+A (2,\,6), B (3,\,12), C (2,\,12), D (4,\,24): $U = 22/24 = 0.917$, frames of 6.
+\Gantt[rel={A/6,B/12,C/12,D/24}, miss={D/24}, step=6]{A,B,C,D}{AABBB.AACC..AABBB.AACC..}
+D needs 4 slots in the same frame, and they never exist: \cc{first\_miss=D@24}, even though there are 6 idle slots. \textbf{Fix}: split it into D (2,\,24) and E (2,\,24), with the lowest letter for the first part.
+\Gantt[rel={A/6,B/12,C/12,D/24,E/24}, step=6]{A,B,C,D,E}{AABBB.AACCDDAABBB.AACCEE}
+
+\begin{itemize}
+\item \textbf{Harmonic periods} (each one divides the longer ones: 5, 10, 20): GCD = shortest period, LCM = longest one. With 5, 7, 11 the GCD is 1 and there are 385 frames.
+\item \textbf{Two fixes}: \textbf{split} a long job, or \textbf{shorten a period} to make them harmonic (always allowed, but $U$ grows). A (1,\,4), B (3,\,6): frames of 2, B never fits, \cc{first\_miss=B@6} with $U = 0.75$. With $T_B = 4$: \cc{ABBB}, feasible, $U = 1$.
+\item If $U = 1$ splitting is not enough: A (2,\,4), B (3,\,6) has no free slots. You must change the data.
+\end{itemize}
+
+\needspace{10\baselineskip}\subsection*{The code, pros and cons}
+\begin{ccode}
+static volatile int frame_start;          /* changed by the interrupt */
+void SysTick_Handler(void) { frame_start = 1; }     /* every minor cycle */
+static void wait_frame(void) {
+    while (frame_start == 0) { }
+    frame_start = 0;
+}
+
+for (;;) {                              /* one iteration = major cycle */
+    wait_frame(); task_a(); task_b();   /* frame 0 */
+    wait_frame(); task_a(); task_c();   /* frame 1 */
+    wait_frame(); task_a(); task_b();   /* frame 2 */
+    wait_frame(); task_a();   /* frame 3 */
+}
+\end{ccode}
+No kernel, TCBs or switches: ordinary functions on a single stack. If the flag is already 1 when \cc{wait\_frame} is called, the previous frame ran too long (\textbf{overrun}).
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}L L@{}}
+\toprule
+\textbf{pros} & \textbf{cons} \\
+\midrule
+very simple and \textbf{predictable}: used in avionics & \textbf{fragile}: a new task or a different $C$ changes the whole table \\
+no preemption: no data conflicts, no switches & a job longer than the frame must be split by hand \\
+verified only once, offline & aperiodic events only by polling; an overrun delays all the later frames \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{True or false}
+\begin{truefalse}
+1 & When its delay ends, a task goes straight back to RUNNING. & \textbf{False}: READY. \\
+2 & The end of the time slice always causes a change of task. & \textbf{False}: not if nobody else is READY. \\
+3 & In FCFS waiting time and response time coincide. & \textbf{True}. \\
+4 & Round robin with a huge quantum becomes FCFS. & \textbf{True}. \\
+5 & A job with the same priority as the running one takes the CPU from it. & \textbf{False}: only if strictly higher. \\
+6 & Round robin can cause starvation. & \textbf{False}: everyone gets a turn. \\
+7 & The registers of a stopped task are in its TCB. & \textbf{False}: on its stack; the TCB holds \cc{sp}. \\
+8 & PendSV can interrupt SysTick. & \textbf{False}: same priority. \\
+9 & The first run of B uses special code in PendSV. & \textbf{False}: it has a fake frame. \\
+10 & \cc{task\_delay} in a loop gives an exact period. & \textbf{False}: it drifts. \\
+11 & Real-time means low average response time. & \textbf{False}: it means guaranteed. \\
+12 & $U \le 1$ guarantees that the timeline is feasible. & \textbf{False}: necessary, not sufficient. \\
+13 & In timeline scheduling a job can continue in the next frame. & \textbf{False}: it must fit entirely. \\
+14 & A sporadic task has a minimum interval between jobs. & \textbf{True}. \\
+\end{truefalse}
+
+\section{Open questions}
+\qa{1. Name the four events that make the scheduler run. Which one does not come from the running task?}{The timer tick, a blocking call, a yield and an exit. Only the timer tick comes from outside; the other three are system calls of the running task.}
+\qa{2. Why can a cooperative system freeze?}{A task keeps the CPU until it blocks, yields or exits. If it loops forever without doing any of these, no other task runs. A preemptive kernel takes the CPU at the end of the time slice.}
+\qa{3. What is starvation, and how does aging solve it?}{A low-priority task never runs because higher-priority work keeps arriving. Aging raises the priority of a task while it waits, so in the end it runs; then its priority goes back to the initial value.}
+\qa{4. Which registers are saved in a context switch, by whom and where?}{The CPU pushes r0--r3, r12, lr, pc and xPSR on the task's stack at exception entry. PendSV pushes r4--r11 just below. The resulting stack pointer is stored in the TCB.}
+\qa{5. Why is the switch done in PendSV and not in SysTick?}{Every handler only asks for a switch, so the switch code exists once. PendSV has the least urgent priority: it runs when all other handlers are over, so it always interrupts a task, never another handler.}
+\qa{6. Why does the kernel need an idle task?}{The CPU must always execute something. When no task is READY, idle runs \texttt{wfi} in a loop and saves energy until the next interrupt. A loop inside a handler would block SysTick and PendSV, so no task could ever wake up.}
+\qa{7. What is the difference between hard, firm and soft deadlines?}{After a missed hard deadline the consequences are catastrophic; a late firm result is useless and thrown away, without damage; a late soft result is still useful, only worse.}
+\qa{8. Give two advantages and two disadvantages of a cyclic executive.}{Simple and fully predictable, with no preemption and no context switches. But it is fragile (any change can alter the whole table), and long jobs or non-harmonic periods do not fit well in the frames.}
+
+\section{Exercises}
+\exer{1. Round robin}{like scheduling exercises 3--4}
+$q = 2$. A (0,\,4), B (1,\,5), C (2,\,1), D (6,\,3). Schedule, queue at every decision, \cc{avgW}, \cc{avgTA}.
+
+\exer{2. Priority}{scheduling exercises 6}
+(arrival, $C$, priority): A (0,\,3,\,2), B (1,\,4,\,2), C (2,\,2,\,3), D (2,\,1,\,3), E (4,\,2,\,1). Schedule, $W$, \cc{avgW}, \cc{avgTA}.
+
+\exer{3. Overhead}{like week 5 self-assessment, 6}
+$s = 50\,\mu$s. (a) Overhead with $q = 1$ ms. (b) Minimum $q$ for an overhead within 2\%. (c) Four tasks with that $q$: maximum wait between two turns?
+
+\exer{4. Follow the ticks}{like week 5 self-assessment, 10}
+\cc{QUANTUM} = 5, A and B ready, A starts at tick 0. At tick 2 A calls \cc{delay(3)}. B always works. When does A run again? And if B only had work until tick 4, and then called \cc{exit}?
+
+\exer{5. Timeline}{like scheduling exercises 7--8}
+A (1,\,3), B (2,\,6), C (3,\,12). (a) $U$, frames, schedule, feasible? (b) If it is not, split C and rebuild the table.
+
+\exer{6. Notation}{like week 5 self-assessment, 13}
+$\Phi = 4$, $C = 3$, $T = 10$, $D = T$. Job 3 starts at 26 and finishes at 31. Compute $a$, $d$, $R$, $L$. Was it interrupted?
+
+\subsection*{Solutions}
+\soln{1}{\cc{schedule=AABBCAABBDDBD}. Queue: $t = 2$ B C A (C arrives at 2, before A); $t = 4$ C A B; $t = 5$ A B; $t = 7$ B D (D arrived at 6, A finished); $t = 9$ D B; $t = 11$ B D; $t = 12$ D. $W$ = 3, 6, 2, 4, \cc{avgW=3.750}; $TA$ = 7, 11, 3, 7, \cc{avgTA=7}.}
+\soln{2}{\cc{schedule=AACCDABBBBEE}. At $t = 1$ B ties with A, which is running and stays. At 2 C and D (3) arrive: C has the lowest letter. At 5 A and B are tied and neither is running: A. $W$ = 3, 5, 0, 2, 6, \cc{avgW=3.200}, \cc{avgTA=5.600}.}
+\soln{3}{(a) $50/1050 = 4.76\%$. (b) $q \ge 50 \cdot 0.98/0.02 = 2450\,\mu$s. (c) $3 \cdot (2450 + 50) = 7500\,\mu$s = 7.5 ms.}
+\soln{4}{B starts at tick 2 with a full slice, until 7. A wakes at 5 (READY) but runs at \textbf{7}. In the second case B exits at 4, nobody is READY and \textbf{idle} runs; at tick 5 A wakes and idle gives way \textbf{at once}: A runs at 5.}
+\soln{5}{(a) $U = 4/12 + 4/12 + 3/12 = 11/12 = 0.917$, frames of 3, 4 frames. C (3) would need an empty frame, but A is in all of them: \cc{schedule=ABBA..ABBA..}, \cc{feasible=no}, \cc{first\_miss=C@12}. (b) C (2,\,12) and D (1,\,12) now fit: \cc{schedule=ABBACCABBAD.}, feasible, same $U$.}
+\soln{6}{$a = 4 + 2 \cdot 10 = 24$, $d = 34$, $R = 7$, $L = -3$. Yes: 5 units passed between start and finish, but $C = 3$, so it was stopped for 2.}
+
+\begin{reviewsheet}
+\fsec{Definitions}
+states & READY, RUNNING, BLOCKED. Waking up leads to READY, not to RUNNING \\
+metrics & $TA = f - a$ \quad $W = TA - C$ \quad $R = f - a$ \quad $L = f - d$ \\
+hard, firm, soft & when late: damage; result thrown away; result worse but used \\
+$U$ and $H$ & $U = \sum C_i/T_i$, $H = \mathrm{LCM}(T_i)$. $U > 1$: impossible. $U \le 1$: necessary, not sufficient \\
+\fseg{Slot rules}
+ties & the running task keeps the CPU; otherwise the lowest letter \\
+priority & higher number = more urgent \\
+round robin & a job arriving when the quantum expires enters \textbf{before} the task taken off \\
+\fseg{Algorithms}
+FCFS & in arrival order, no preemption. Convoy effect \\
+round robin & runs for $\min(q, \text{rest})$. Overhead $s/(q+s)$. Maximum wait $(n-1)(q+s)$ \\
+priority & risk of starvation; fix: aging \\
+\fseg{Timeline scheduling}
+minor, major & GCD and LCM of the periods; frames = LCM / GCD \\
+filling & jobs already released, shortest period first, only if they \textbf{fit entirely} in the frame \\
+pros and cons & predictable and with no kernel; rigid, an overrun delays everything \\
+\fseg{In the kernel}
+context switch & the hardware saves r0--r3, r12, lr, pc, xPSR; \cc{PendSV} saves r4--r11 on the PSP and changes task \\
+why PendSV & lowest priority: it runs after all the handlers \\
+delay & \cc{delay(n)}: from now, drifts. \cc{delay\_until}: from the release, exact period \\
+\end{reviewsheet}
+\end{compact}
