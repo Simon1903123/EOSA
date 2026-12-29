@@ -1,0 +1,1533 @@
+% =====================================================================
+%  contents/steps_ridotto.tex
+%  Versione ridotta di contents/steps.tex (progetto Scratch-OS, Gruppo 6, versione big).
+%  Da includere nel main.tex con:   \include{contents/steps_ridotto}
+%
+%  - Usa solo pacchetti gia' caricati dal main.tex.
+%  - Le immagini sono quelle di steps.tex: contents/images/steps/*.png
+%  - Tutto cio' che e' definito qui comincia con "stp": il file puo' convivere con
+%    steps.tex (prefisso "prj") e con gli altri capitoli.
+%  - Il codice non e' ricopiato: "file:righe" rimanda a project-base/ nella repo
+%    EOSA_Project (codice del commit a09f5a2, uguale a quello di main).
+% =====================================================================
+
+\edef\stpsavedsecnumdepth{\the\value{secnumdepth}}
+\setcounter{secnumdepth}{2}
+\let\stpsavedlstlistingname\lstlistingname
+\makeatletter
+\let\stpsavedtextbottom\@textbottom \let\stpsavedtexttop\@texttop
+\makeatother
+\raggedbottom
+\renewcommand{\lstlistingname}{Listato}
+
+\definecolor{stpcodebg}{HTML}{F7F6F3}
+\definecolor{stpcoderule}{HTML}{C3C2B7}
+\definecolor{stpcodekw}{HTML}{1C5CAB}
+\definecolor{stpcodecom}{HTML}{52714E}
+\definecolor{stpcodenum}{HTML}{898781}
+
+\lstdefinestyle{stpbase}{
+  basicstyle=\ttfamily\footnotesize, columns=fullflexible, keepspaces=true,
+  breaklines=true, breakatwhitespace=false,
+  postbreak=\mbox{\textcolor{stpcodenum}{$\hookrightarrow$}\space},
+  backgroundcolor=\color{stpcodebg}, frame=leftline, rulecolor=\color{stpcoderule},
+  framerule=1.2pt, xleftmargin=6pt, framexleftmargin=4pt,
+  aboveskip=6pt, belowskip=4pt, captionpos=t, showstringspaces=false, tabsize=4, upquote=true,
+  keywordstyle=\color{stpcodekw}\bfseries, commentstyle=\color{stpcodecom}\itshape,
+  extendedchars=true,
+  literate={à}{{\`a}}1 {è}{{\`e}}1 {é}{{\'e}}1 {ì}{{\`i}}1 {ò}{{\`o}}1 {ù}{{\`u}}1 {…}{{\dots}}1
+}
+\lstdefinestyle{stpc}{style=stpbase,language=C,morekeywords={uint32_t,uint16_t,uint8_t,uintptr_t}}
+\lstdefinestyle{stpld}{style=stpbase,language={},morecomment=[s]{/*}{*/}}
+\lstdefinestyle{stpsh}{style=stpbase,language=bash,morekeywords={make,python3}}
+\lstdefinestyle{stpout}{style=stpbase,language={},basicstyle=\ttfamily\scriptsize,backgroundcolor=\color{white},frame=single,framerule=0.5pt}
+
+% codice in linea, preso alla lettera; va a capo dopo _ / - quando seguono una lettera o una cifra
+\ExplSyntaxOn
+\tl_new:N \l__stp_code_tl
+\cs_new_protected:Npn \__stp_code:n #1
+  {
+    \tl_set:Nx \l__stp_code_tl { \tl_to_str:n {#1} }
+    \regex_replace_all:nnN { ([[:alnum:]]) ([\_\-\/]) } { \1 \2 \c{allowbreak} } \l__stp_code_tl
+    % niente legature: -- << >> e apostrofi restano quelli del codice
+    \regex_replace_all:nnN { ([\-<>]) ([\-<>]) } { \1 \c{relax} \2 } \l__stp_code_tl
+    \regex_replace_all:nnN { ' } { \c{textquotesingle} \c{relax} } \l__stp_code_tl
+    \texttt { \frenchspacing \l__stp_code_tl }
+  }
+\DeclareRobustCommand{\stc}[1]{\__stp_code:n{#1}}
+\ExplSyntaxOff
+\DeclareRobustCommand{\stpwx}{W\textasciicircum X}
+\newcommand{\stpsez}[1]{\S\ref{stp:#1}}
+\newcommand{\stptab}[1]{Tabella~\ref{stp:t:#1}}
+\newcommand{\stpfigr}[1]{Figura~\ref{stp:f:#1}}
+\newcommand{\stpfig}[3][0.8\textwidth]{%
+  \begin{figure}[H]\centering
+  \includegraphics[width=#1]{contents/images/steps/#2.png}
+  \caption{#3}\label{stp:f:#2}
+  \end{figure}}
+% tabella compatta: \begin{stptable}{colonne}{didascalia}{etichetta} ... \end{stptable}
+\newenvironment{stptable}[3]
+  {\begin{table}[H]\centering\footnotesize\caption{#2}\label{stp:t:#3}\renewcommand{\arraystretch}{1.12}\begin{tabular}{#1}\toprule}
+  {\bottomrule\end{tabular}\end{table}}
+% blocchi con titolo colorato
+\newenvironment{stpbox}[2]
+  {\par\addvspace{4pt}\needspace{4\baselineskip}\begin{list}{}{\setlength{\leftmargin}{9pt}\setlength{\topsep}{2pt}\setlength{\parsep}{2pt}\setlength{\itemsep}{0pt}}\small
+   \item\relax\hspace*{-9pt}{\color{#1}\rule[-2pt]{3pt}{10pt}}\hspace{6pt}\textbf{#2.}\space\ignorespaces}
+  {\end{list}\par\addvspace{4pt}}
+\newenvironment{stpver}[1][Verificato]{\begin{stpbox}{green!40!black}{#1}}{\end{stpbox}}
+\newenvironment{stpatt}[1][Attenzione]{\begin{stpbox}{red!70!black}{#1}}{\end{stpbox}}
+\newlist{stpdesc}{description}{1}
+\setlist[stpdesc]{style=unboxed,leftmargin=0.9cm,itemsep=2pt,topsep=3pt,parsep=0pt}
+\newlist{stpitem}{itemize}{2}
+\setlist[stpitem]{label=\textbullet,leftmargin=1.4em,itemsep=2pt,topsep=3pt,parsep=0pt}
+\newlist{stpenum}{enumerate}{2}
+\setlist[stpenum,1]{label=\arabic*.,leftmargin=1.8em,itemsep=2pt,topsep=3pt,parsep=0pt}
+\setlist[stpenum,2]{label=(\alph*),leftmargin=1.8em,itemsep=1pt,topsep=2pt,parsep=0pt}
+
+% =====================================================================
+\chapter{Progetto: Scratch-OS, versione ridotta}
+% =====================================================================
+
+Questa è la versione ridotta di \stc{steps.tex}: stesse informazioni, ognuna scritta una volta sola. Serve al Gruppo~6 (Antonio, Athena, Gianluigi, Giulio, Simone) per riprendere il lavoro fatto e per scrivere la documentazione da consegnare. Descrive il codice finale di \texttt{main} (commit \texttt{a09f5a2}, 25/11/2026; i due commit successivi non toccano il codice). Il codice non è ricopiato: \stc{file:righe} rimanda alla cartella \stc{project-base/} della repo \stc{EOSA_Project}. Se testo e codice non coincidono, vale il codice.
+
+\section{Introduzione}\label{stp:intro}
+
+\subsection{Che cosa chiede la traccia}
+
+Nello scratch-OS del corso ogni task è compilato insieme al kernel. Il progetto aggiunge la capacità di caricare programmi separati quando l'utente li chiede:
+\begin{lstlisting}[style=stpout]
+scratch> run print_plain
+loader: print_plain slot=0 base=0x20002000 id=4
+print_plain: hello from a loaded program
+program print_plain exited
+scratch>
+\end{lstlisting}
+Servono tre cose: una \textbf{shell} sulla UART (\stc{help}, \stc{ls}, \stc{run <nome>}); un \textbf{loader nel kernel}, che trova il programma in un'immagine in sola lettura, lo copia in uno \emph{slot} di RAM, ne corregge gli indirizzi (\emph{relocation}), lo protegge con la MPU, lo avvia come task e alla fine (o dopo un fault) libera lo slot; un \textbf{host tool} con la build dei programmi, che li impacchetta in un file immagine caricato da QEMU in FLASH come se fosse un disco esterno.
+
+Siamo in cinque, quindi facciamo la \textbf{versione big}: tutta la small tranne il formato SFT1, più due requisiti.
+\begin{stpitem}
+  \item \textbf{B1}: l'immagine contiene gli ELF esattamente come li produce il linker; è il kernel che li controlla, trova le parti da caricare e applica le relocation.
+  \item \textbf{B2}, \stpwx: il codice si legge e si esegue ma non si scrive; dati e stack si leggono e si scrivono ma non si eseguono. Chi viola la regola va in un fault recuperabile.
+\end{stpitem}
+
+\paragraph{Punteggio.} Massimo 14: 7 per i requisiti (2,50 solo per caricamento e relocation), 1,50 per i test pubblici in proporzione a quelli superati, 0,50 efficienza, 0,75 documentazione, 1,25 presentazione e demo, 3 individuali (ognuno spiega una parte qualunque, anche scritta da altri). Se manca B1 si perdono 2 punti, se manca B2 uno. Il \emph{test kit} confronta \textbf{byte per byte} tutto ciò che esce dalla UART: 10 test nella suite small, gli stessi più 4 nella big.
+
+\subsection{Punto di partenza e lavoro fatto}\label{stp:base}
+
+La base \stc{project-base/} deriva dalla soluzione della week~5: avvio del Cortex-M3, eccezioni, driver UART e SysTick, supporto MPU, scheduler round robin con prelazione, tracciamento di fault e scheduler, system call, \stc{printf}. Le demo della week~5 (\stc{task_a.c}, \stc{task_b.c}, \stc{DEMO=...}) sono state tolte: da sola la base stampa i due messaggi di avvio e resta in idle, senza prompt. Dava già:
+\begin{stpitem}
+  \item la \textbf{mappa della memoria} in \stc{scripts/mps2_m3.ld} (i valori dei simboli finiscono in \stc{build/output.map});
+  \item numeri, stub e dichiarazioni delle \textbf{SVC 11--14}: la 14 già collegata, 11--13 restituivano $-1$;
+  \item il \textbf{ciclo di vita dei programmi} (\stc{kernel/task.c}, \stc{task.h}, \stc{faults.c}, \stc{fault_entry.s}): TCB dei quattro slot, id a generazioni, attesa, frame iniziale, fine, fault recuperabili. Va usato, non riscritto;
+  \item la build del solo kernel: \stc{make run} usava un'immagine segnaposto, \stc{make image} cercava un \stc{mkimage.py} da scrivere, \stc{make test} non era collegato.
+\end{stpitem}
+Noi abbiamo aggiunto shell, SVC 11--13, loader ELF, \stpwx{} con la MPU, build dei nove programmi, host tool con 16 test, i target \stc{test}, \stc{test-list}, \stc{format} e \stc{format-check} e due workflow GitHub Actions.
+
+\subsection{Chi ha fatto che cosa}\label{stp:chi}
+
+Il loader è diviso in \emph{piani}, ognuno affidato a una persona, con un contratto comune in \stc{kernel/loader.h}. Dove i documenti del gruppo non indicano un autore, la tabella riporta i commit.
+
+\begin{stptable}{@{}P{0.27}P{0.27}P{0.40}@{}}{Parti, autori e file (tra parentesi il README originale in \texttt{project-base/README/}).}{chi}
+Parte & Chi & File \\
+\midrule
+SVC 13: coordinatore, piani 1 e 4 (parte C) & Antonio & \stc{kernel/syscall.c} (\stc{SVC13_LOADER.md}) \\
+Header ELF, segmenti, piano di carico (parte A) & Gianluigi & \stc{kernel/elf.c}, \stc{elf_internal.h} (\stc{ELF_CHECK.md}) \\
+Sezioni, \stc{code_end}, entry & Athena (fix finale di Simone) & \stc{kernel/elf_sections.c} (\stc{ELF_SECTION.md}) \\
+Relocation, piani 3 e 5 (parte B) & Simone & \stc{kernel/reloc.c}, prima \stc{loader.c} (\stc{RELOC.md}) \\
+MPU e \stpwx{} (parte D) & Giulio & \stc{kernel/mpu.c}, \stc{mpu.h}, \stc{task.c}, \stc{task.h} (\stc{MPU_WX.md}) \\
+Startup \stc{_start} & Giulio & \stc{programs/user_start.s} (\stc{BUILD_PROGRAMMI.md}) \\
+Build dei programmi & commit di Gianluigi & \stc{programs/}, \stc{Makefile} (\stc{BUILD_PROGRAMMI.md}) \\
+Host tool & primo commit di Antonio, versione finale nei commit di Gianluigi & \stc{tools/mkimage.py}, \stc{test_mkimage.py} (\stc{HOST_TOOL.md}) \\
+Shell & commit di Athena e Simone & \stc{src/shell.c} (\stc{SHELL.md}) \\
+SVC 11 e 12 & prima versione nel commit di Giulio & \stc{kernel/syscall.c} (\stc{BUILD_PROGRAMMI.md}, \stc{SHELL.md}) \\
+Integrazione, CI, formattazione & merge \texttt{beb56c7} di Gianluigi & \stc{.github/workflows/}, \stc{Makefile} (\stc{INTEGRAZIONE.md}) \\
+Correzioni dopo l'integrazione & PR \#3 di Simone, Gianluigi coautore & vari (\stc{FIX_SVC12_MAKEFILE.md}, \stc{Bug1_2_Duplicazioni.md}, \stc{FIX_ROBUSTEZZA.md}) \\
+Collaudo, documentazione, demo (parte E) & tutti & \stc{README/} \\
+\end{stptable}
+
+Due regole valgono ovunque: \textbf{prima si controlla, poi si scrive} (un file rovinato non lascia mai uno slot a metà) e \textbf{il kernel non si fida di nulla che arrivi da un task} (puntatori, nomi, immagine, ELF), con confronti che non vanno in overflow. I file condivisi \stc{loader.h} ed \stc{elf_internal.h} si cambiano solo dopo averne parlato: è la lezione del bug I1 (\stpsez{integrazione}).
+
+\subsection{Convenzioni e ambiente di verifica}\label{stp:ambiente}
+
+\begin{stpitem}
+  \item \emph{Offset nel file} = distanza dall'inizio dell'ELF; \emph{offset nello slot} = distanza dall'inizio dello slot. I programmi sono linkati a 0, quindi l'indirizzo scritto nell'ELF coincide con l'offset nello slot.
+  \item L'esempio costante è \stc{thumb_ptr} (\stc{programs/thumb_function_pointer.c}): piccolo, con salti relativi e indirizzi assoluti, e il test \stc{nonzero_slot_relocation} lo carica anche nello slot~1.
+  \item I valori vengono dal build verificato: Ubuntu 24.04.5, \stc{arm-none-eabi-gcc} 13.2.1 (13.2.rel1), binutils 2.42, QEMU 8.2.2 (\stc{mps2-an385}), Python 3.13, GDB 15.1, clang-format 18.1.3, black 26.1.0. È lo stesso sistema della CI.
+  \item \textbf{Che cosa dipende dal build.} Con lo stesso compilatore, tutto ciò che finisce nello slot è identico ovunque. Dimensione dei file e posizione di debug, simboli e tabella delle sezioni cambiano invece con i percorsi delle cartelle: \stc{thumb_ptr.elf} è di 19\,576 byte qui, 19\,808 nell'immagine che era committata, 19\,568 nei README. Con un'altra toolchain (per esempio Fedora) cambiano anche il codice e \stc{p_offset}, \stc{0x10000} invece di \stc{0x1000}. Le uscite dei test non dipendono dalla toolchain, tranne l'indirizzo di \stc{wx_write_code}, che il test kit accetta in un intervallo.
+\end{stpitem}
+% =====================================================================
+\section{Il quadro generale}\label{stp:quadro}
+% =====================================================================
+
+\subsection{La memoria}\label{stp:memoria}
+
+\stpfig[0.95\textwidth]{mappa_memoria}{La mappa della memoria: FLASH a sinistra, RAM a destra (indirizzi alti in alto, non in scala).}
+
+\textbf{FLASH.} Contiene il kernel e i task \emph{statici} (shell e idle, compilati con lui). A \stc{0x00200000} QEMU carica \stc{build/fs.img} senza modificarlo, con l'opzione \stc{-device loader,file=build/fs.img,addr=0x00200000,force-raw=on} della variabile \stc{QEMU} del Makefile (\stc{IMAGE_ADDR}). Non c'è un driver: per il kernel l'immagine è memoria leggibile dal simbolo \stc{__fs_image_start}. La legge sul posto e non la copia mai (requisito R3).
+
+\textbf{RAM.} Shell e idle hanno una \emph{partizione} da 4~KiB ciascuno, con lo stack da 1~KiB \emph{in basso}: se trabocca esce dalla partizione e la MPU lo ferma, invece di rovinare in silenzio le variabili del task. Seguono i \textbf{quattro slot} da 4~KiB, allineati a 4~KiB perché una regione MPU ha dimensione potenza di due e base multipla della dimensione: così basta una regione per slot. Codice + dati + BSS di un programma stanno nei 3072 byte bassi; i 1024 alti sono lo stack, che parte dalla fine dello slot. Sopra ci sono le variabili del kernel (\stc{.data} 388 byte, \stc{.bss} 720) e in cima lo stack del kernel. Quattro \stc{ASSERT} del linker script controllano che i dati di shell e idle stiano nelle loro partizioni e che il pool degli slot sia allineato e grande $4\times4$~KiB.
+
+\begin{stptable}{@{}P{0.30}P{0.17}P{0.27}P{0.17}@{}}{I simboli del linker nel build verificato (\texttt{arm-none-eabi-nm}).}{simboli}
+Simbolo & Valore & Simbolo & Valore \\
+\midrule
+\stc{_shell_part_start} & \stc{0x20000000} & \stc{__program_slots_start} & \stc{0x20002000} \\
+\stc{_shell_stack_top}, \stc{_shell_data_start}, \stc{_shell_data_end} & \stc{0x20000400} & \stc{__program_slots_end} & \stc{0x20006000} \\
+\stc{_shell_part_end}, \stc{_idle_part_start} & \stc{0x20001000} & \stc{__program_slot_size}, \stc{_count} & \stc{0x1000}, 4 \\
+\stc{_idle_stack_top} & \stc{0x20001400} & \stc{__program_slot_N_start}, \stc{_end} & slot \stc{N} = 0..3 \\
+\stc{_idle_part_end} & \stc{0x20002000} & \stc{_sdata} / \stc{_edata} & \stc{0x20006000} / \stc{0x20006184} \\
+\stc{_etext}, \stc{_shell_data_load} & \stc{0x3340} & \stc{_sbss} / \stc{_ebss} & \stc{0x20006184} / \stc{0x20006454} \\
+\stc{__fs_image_start} & \stc{0x00200000} & \stc{_estack} & \stc{0x20400000} \\
+\end{stptable}
+
+\subsection{Le idee che reggono il progetto}\label{stp:idee}
+
+\begin{stpdesc}
+  \item[Privilegi.] Il kernel gira in \emph{handler mode}, privilegiato, sullo stack principale (MSP). Ogni task gira in \emph{thread mode}, non privilegiato, sul proprio stack (PSP) e nella propria partizione. Lo scheduler è round robin con quanto di 5 tick da 10~ms; il cambio avviene in PendSV.
+  \item[System call.] Per ogni servizio il task esegue \texttt{svc \#n}; il risultato torna in \texttt{r0}.
+  \item[Relocation.] Il linker fissa l'indirizzo di ogni funzione e variabile, ma lo slot si conosce solo a run time. Ogni programma è quindi linkato a~0 e il loader lo copia nello slot libero. I salti Thumb contengono una \emph{distanza} e restano giusti; le word con un \emph{indirizzo completo} (puntatore a funzione, indirizzo di una stringa) vanno corrette sommando la base dello slot. L'elenco lo lascia il linker con \stc{--emit-relocs}. Il Cortex-M3 non ha una MMU: non c'è altro modo.
+  \item[Bit Thumb.] Il Cortex-M3 esegue solo Thumb e l'indirizzo di una funzione ha il bit~0 a~1. La base di uno slot è multipla di 4096: sommarla non tocca i 12 bit bassi, quindi il bit resta~1. Se diventasse~0, il primo \texttt{bx} o \texttt{blx} darebbe un UsageFault.
+  \item[MPU e \stpwx.] Un programma usa solo il proprio slot. La FLASH resta leggibile ed eseguibile per tutti, perché lì c'è il codice della shell e non si può comunque scrivere. Dentro lo slot il codice è R-X, dati e stack sono RW senza esecuzione.
+  \item[Id e generazioni.] L'id di un programma combina lo slot e un contatore che cresce a ogni riuso: nello slot~0 gli id sono 4, 8, 12, \ldots{} Un id vecchio non si confonde mai con il programma attuale (\stpsez{creazione}).
+\end{stpdesc}
+
+\subsection{Il percorso di \texttt{run thumb\_ptr}}\label{stp:percorso}
+
+\stpfig[0.93\textwidth]{percorso_run}{Il percorso di \texttt{run thumb\_ptr}: chi lavora e in quale ordine.}
+
+\begin{stpenum}
+  \item La shell riconosce il comando e chiama \stc{sys_program_run("thumb_ptr")}, cioè \texttt{svc \#13}.
+  \item La SVC 13 copia il nome, controlla l'immagine, trova il programma, sceglie il primo slot libero, fa controllare ELF e relocation. Solo se tutto è valido supera la \emph{linea di non ritorno}: copia, azzera il BSS, corregge gli indirizzi.
+  \item \stc{task_program_create} (codice dato) crea il task READY e stampa la riga \stc{loader:}; la SVC 13 registra la dimensione del codice per la MPU e restituisce l'id~4.
+  \item La shell chiama \stc{sys_program_wait(4)} (\texttt{svc \#14}) e va in WAITING: per questo il prompt non compare mentre il programma gira.
+  \item PendSV sceglie il programma e imposta la MPU sul suo slot. Il programma parte da \stc{_start}, che chiama \stc{main}; \stc{printf} stampa con la SVC~1.
+  \item \stc{main} ritorna, \stc{_start} chiama \stc{sys_exit} (\texttt{svc \#4}). Il kernel stampa \stc{program thumb_ptr exited}, libera lo slot, scrive 0 nell'\texttt{r0} salvato della shell e la rimette READY.
+  \item PendSV torna alla shell, che ignora lo stato e ristampa \stc{scratch> }.
+\end{stpenum}
+
+\subsection{Codice dato e codice nostro}\label{stp:dato}
+
+\begin{stptable}{@{}P{0.30}P{0.07}P{0.57}@{}}{I file del progetto (D = dato dal corso, N = nostro, D+N = dato con nostre aggiunte).}{file}
+File & & Contenuto \\
+\midrule
+\stc{boot/startup.s} & D & \stc{Reset_Handler}, vettori, priorità delle eccezioni, abilitazione dei fault \\
+\stc{src/main.c} & D & UART, SysTick, MPU, poi \texttt{svc \#5}; non va modificato \\
+\stc{src/shell.c} & N & shell e registrazione \stc{task_project_configure} \\
+\stc{lib/syscalls.s}, \stc{syscalls.h} & D & stub \texttt{svc \#1}\ldots\texttt{\#14} e numeri dei servizi \\
+\stc{kernel/svc_entry.s} & D & \stc{SVC_Handler}: trova il frame e chiama \stc{svc_dispatch} \\
+\stc{kernel/syscall.c} & D+N & tabella dei servizi; nostre le SVC 11--13 e le funzioni di supporto \\
+\stc{kernel/loader.h}, \stc{elf_internal.h} & N & contratto del loader; costanti ELF, strutture e helper comuni \\
+\stc{kernel/elf.c}, \stc{elf_sections.c}, \stc{reloc.c} & N & controllo di header e segmenti, sezioni, relocation \\
+\stc{kernel/task.c}, \stc{task.h} & D+N & scheduler, TCB, ciclo di vita; nostri \stc{code_size}, \stc{task_program_set_code_size} e la scelta della politica MPU \\
+\stc{kernel/mpu.c}, \stc{mpu.h} & D+N & regioni 0 e 1; nostre la regione 2 e \stc{mpu_set_program_regions} \\
+\stc{kernel/faults.c}, \stc{fault_entry.s}, \stc{pendsv.s} & D & fault e cambio di contesto \\
+\stc{include/cmsdk.h} & D+N & registri; nostra \stc{MPU_AP_PRIV_RW_USER_RO} \\
+\stc{programs/}, \stc{tools/mkimage.py} & N & programmi (sorgenti copiati dal test kit), startup, \stc{prog.ld}, libreria; host tool \\
+\stc{Makefile} & D+N & nostre le regole di programmi, immagine e test \\
+\end{stptable}
+% =====================================================================
+\section{La build dei programmi}\label{stp:build}
+% =====================================================================
+
+Kernel e shell formano \stc{build/scratch-os.axf}. Ogni programma è invece un ELF a sé, che contiene tutto quello che gli serve: startup, stub delle system call, \stc{printf}, eventuali helper del compilatore (requisito R1). \stc{make programs} crea \stc{build/programs/NOME.elf}; \stc{make image} li impacchetta in \stc{build/fs.img}; \stc{make run} avvia QEMU.
+
+\subsection{Sorgenti, libreria e startup}\label{stp:startup}
+
+\begin{stpitem}
+  \item \textbf{I nove sorgenti} \stc{programs/*.c} sono quelli del test kit (7 da \stc{small/programs}, 2 da \stc{big/programs}), byte per byte: non si toccano né si riformattano.
+  \item \textbf{\stc{programs/lib/}} è una copia identica di \stc{lib/} (\stc{printf}, \stc{format}, stub): un programma non può usare codice del kernel. Verificata con \stc{cmp} sui sei file.
+  \item \textbf{\stc{programs/user_start.s}} è \stc{_start}, il punto d'ingresso di tutti e soli i programmi caricati (la shell parte da \stc{shell_main}):
+\end{stpitem}
+\begin{lstlisting}[style=stpld]
+_start: bl main        /* il programma */
+        bl sys_exit    /* SVC 4: return da main vale come sys_exit() */
+hang:   b  hang        /* mai raggiunto: ciclo innocuo se sys_exit ritornasse */
+\end{lstlisting}
+Le direttive \texttt{.syntax unified}, \texttt{.cpu cortex-m3} e \texttt{.thumb} scelgono sintassi e processore; \texttt{.section .text,"ax",\%progbits} (\texttt{a} = occupa memoria, \texttt{x} = eseguibile, \texttt{progbits} = byte veri nel file); \stc{.global _start} lo rende visibile al linker; \stc{.thumb_func} mette a~1 il bit~0 del suo indirizzo, quindi l'entry point dell'ELF è \stc{0x1} e non \stc{0x0}.
+
+\subsection{Il linker script \texttt{prog.ld}}\label{stp:prog-ld}
+
+\begin{lstlisting}[style=stpld]
+ENTRY(_start)
+SECTIONS {
+  . = 0;                                 /* linkato a 0 */
+  .text : { *(.text._start) *(.text*) *(.rodata*) . = ALIGN(4); }
+  . = ALIGN(512);                        /* confine W^X */
+  .data : { *(.data*) . = ALIGN(4); }
+  .bss  : { *(.bss*) *(COMMON) . = ALIGN(4); }
+  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) }   /* eccezioni C++ */
+}
+\end{lstlisting}
+\begin{stpitem}
+  \item \stc{ALIGN(512)} serve a \stpwx: la MPU separa codice e dati solo a blocchi di 512 byte (\stpsez{confine}). Senza, i dati erano eseguibili (bug I3).
+  \item \stc{*(.text._start)} non trova niente, perché \stc{user_start.s} usa \stc{.text}. \stc{_start} sta comunque a~0, in tutti e nove i programmi, perché quel file è il primo passato al linker (\stc{PROG_RT}).
+  \item Il risultato è \textbf{un solo segmento \stc{PT_LOAD}} con flag \texttt{RWE}: per \stpwx{} il loader non può usare i flag del segmento e separa codice e dati guardando le sezioni (\stc{code_end}).
+\end{stpitem}
+
+\subsection{Opzioni e regole del Makefile}\label{stp:makefile}
+
+\begin{stptable}{@{}P{0.341}P{0.630}@{}}{\texttt{PROG\_CFLAGS} e \texttt{PROG\_LDFLAGS}.}{opzioni}
+Opzione & Perché \\
+\midrule
+\stc{-mcpu=cortex-m3 -mthumb} & codice Thumb per il Cortex-M3 \\
+\stc{-ffreestanding -nostdlib -fno-builtin} & niente libreria C; GCC non sostituisce \stc{printf} o \stc{memcpy} con versioni sue \\
+\stc{-fno-pic} & niente codice indipendente dalla posizione: il loader gestisce relocation, non tabelle GOT \\
+\stc{-O2}, \stc{-g} & codice piccolo; debug per GDB, non caricato in RAM \\
+\stc{-Wall -Wextra}, \stc{-Iprograms} & avvisi; \texttt{\#include "lib/printf.h"} cerca in \stc{programs/} \\
+\stc{-static -T programs/prog.ld} & link statico con il nostro script \\
+\stc{-Wl,--emit-relocs} & il linker lascia nell'ELF le relocation (\stc{.rel.text}), che di solito butta; aggiunge anche quelle del debug (\stc{.rel.debug_*}), che il loader ignora \\
+\stc{-lgcc} & helper del compilatore, per esempio le divisioni \\
+\end{stptable}
+Il kernel è invece compilato con \stc{-O0 -g3}, per seguirlo passo passo.
+
+\stc{Makefile:172-212}. \stc{PROG_MAP} è una lista di coppie \stc{NOME:SORGENTE}: associa a ogni sorgente il nome usato da \stc{ls} e \stc{run}, fissa l'ordine nell'immagine ed è l'unica riga da toccare per aggiungere un programma. \stc{PROG_DIR} e \stc{PROG_OUT} sono le cartelle di sorgenti ed ELF, \stc{PROG_RT} il runtime comune (\stc{user_start.s}, \stc{syscalls.s}, \stc{printf.c}, \stc{format.c}), \stc{PROG_ELF} la lista degli ELF. Una sola regola modello, \stc{PROG_RULE}, viene ripetuta per ogni coppia: \stc{foreach} scorre la lista, \stc{subst} e \stc{word} separano nome e sorgente, \stc{call} riempie il modello, \stc{eval} lo trasforma in una regola vera; \stc{$$@} rimanda l'espansione a quando la ricetta viene eseguita. \stc{programs: $(PROG_ELF)} deve stare \emph{dopo} la definizione di \stc{PROG_ELF}, perché \stc{make} espande le dipendenze mentre legge la riga.
+
+\stc{image} (\stc{Makefile:104-109}) dipende da kernel e programmi, controlla che script e cartella esistano e chiama \stc{mkimage.py}. \stc{all: image} sta subito dopo \stc{.PHONY}: senza argomenti \stc{make} costruisce il primo target del file.
+
+\subsection{Che cosa produce la build}\label{stp:prodotti}
+
+\begin{stptable}{@{}l@{\hspace{7pt}}l@{\hspace{6pt}}r@{\hspace{6pt}}r@{\hspace{6pt}}r@{\hspace{6pt}}r@{\hspace{6pt}}r@{}}{I nove programmi. Il numero di relocation di \texttt{.rel.text} è in tutto e, tra parentesi, ABS32/THM\_CALL/THM\_JUMP24.}{programmi}
+Nome & Sorgente \stc{.c} & \stc{.text} & \stc{main} & file & \stc{.rel.text} & debug \\
+\midrule
+\stc{print_plain} & \stc{print_plain} & \stc{0x2f8} (760) & \stc{0x2b4} & 18\,868 & 17 (3/12/2) & 314 \\
+\stc{global_state} & \stc{globals_bss_const} & \stc{0x314} (788) & \stc{0x2b4} & 19\,212 & 17 (3/12/2) & 318 \\
+\stc{thumb_ptr} & \stc{thumb_function_pointer} & \stc{0x310} (784) & \stc{0x2b8} & 19\,576 & 19 (4/13/2) & 331 \\
+\stc{nonzero_slot} & \stc{nonzero_slot_relocation} & \stc{0x368} (872) & \stc{0x2b4} & 19\,476 & 24 (6/16/2) & 330 \\
+\stc{normal_return} & \stc{normal_return} & \stc{0x2f0} (752) & \stc{0x2b4} & 18\,872 & 17 (3/12/2) & 314 \\
+\stc{explicit_exit} & \stc{explicit_exit} & \stc{0x2f0} (752) & \stc{0x2b4} & 18\,960 & 18 (3/13/2) & 316 \\
+\stc{kernel_store} & \stc{kernel_store} & \stc{0x2fc} (764) & \stc{0x2b4} & 18\,976 & 17 (3/12/2) & 315 \\
+\stc{wx_write_code} & \stc{wx_write_code} & \stc{0x300} (768) & \stc{0x2b4} & 19\,228 & 18 (4/12/2) & 321 \\
+\stc{wx_exec_data} & \stc{wx_exec_data} & \stc{0x2fc} (764) & \stc{0x2b4} & 19\,392 & 18 (4/12/2) & 325 \\
+\end{stptable}
+
+\begin{stpitem}
+  \item \textbf{In memoria} ogni programma occupa \stc{0x400} = 1024 byte (\stc{wx_exec_data} \stc{0x404} = 1028), riempimento fino a \stc{.data} compreso: molto sotto i 3072.
+  \item \textbf{Effetto di \stc{-O2}}: le globali mai modificate diventano costanti, quindi \stc{.data} e \stc{.bss} sono vuote, anche in \stc{global_state}. Fa eccezione \stc{wx_exec_data}, che prende l'indirizzo dell'array \stc{data_code}: 4 byte a \stc{0x400}.
+  \item \textbf{Ordine dentro \stc{.text}} (\stc{wx_write_code}): \stc{0x000} \stc{_start} e \stc{hang}; \stc{0x00a} stub delle SVC; \stc{0x048} \stc{printf.c}; \stc{0x118} \stc{format.c}; \stc{0x2b4} \stc{main}. Il runtime viene prima: per questo \stc{wx_write_code}, che scrive sopra \stc{main}, fa stampare \stc{address=0x200022b4}. Il test kit aggiornato accetta ogni indirizzo pari in \stc{0x20002000}--\stc{0x20002fff}; quello vecchio voleva \stc{0x20002280}, l'indirizzo del build di riferimento del corso.
+\end{stpitem}
+
+\subsection{L'ELF del caso guida}\label{stp:elf}
+
+Un ELF ha tre zone che interessano al loader: l'\textbf{header} (52 byte: identità, entry, posizione delle tabelle), la \textbf{tabella dei segmenti} (32 byte per blocco da copiare in memoria) e la \textbf{tabella delle sezioni} (40 byte per sezione: \stc{.text}, \stc{.data}, \stc{.rel.text}, \stc{.symtab}\ldots). Una sezione è \emph{allocated} (flag \texttt{A}) se occupa memoria quando il programma gira: debug, simboli e relocation non lo sono. \stc{SHT_NOBITS} occupa memoria ma nessun byte del file: è il BSS.
+
+\stpfig[0.93\textwidth]{elf_thumb_ptr_mappa}{\texttt{thumb\_ptr.elf}: offset nel file, contenuto e chi lo legge.}
+
+\begin{lstlisting}[style=stpout,caption={Le sezioni di thumb\_ptr.elf che contano (readelf -S; le altre sono debug, .comment e .ARM.attributes) e il segmento (readelf -l).}]
+[Nr] Name            Type     Addr     Off    Size   ES Flg Lk Inf Al
+[ 1] .text           PROGBITS 00000000 001000 000310 00  AX  0   0  4
+[ 2] .rel.text       REL      00000000 003cc0 000098 08   I 22   1  4
+[ 3] .data           PROGBITS 00000400 001400 000000 00  WA  0   0  1
+[ 4] .bss            NOBITS   00000400 001400 000000 00  WA  0   0  1
+[ 8] .rel.debug_line REL      00000000 003d58 0000a0 08   I 22   7  4
+[22] .symtab         SYMTAB   00000000 003784 0003d0 10     23  38  4
+Type  Offset   VirtAddr   PhysAddr   FileSiz MemSiz  Flg Align
+LOAD  0x001000 0x00000000 0x00000000 0x00400 0x00400 RWE 0x1000
+\end{lstlisting}
+
+In tutti i nostri programmi: tipo \stc{ET_EXEC}, ARM, 32 bit, little-endian, versione 1; entry \stc{0x1}; un solo \stc{PT_LOAD}; relocation solo \stc{REL}, mai \stc{RELA}, con 6 o 7 sezioni \stc{.rel.debug_*} da ignorare. I tipi in \stc{.rel.text} sono tre:
+\begin{stpitem}
+  \item \stc{R_ARM_ABS32} (2): una word con un indirizzo completo. Il loader le somma la base dello slot.
+  \item \stc{R_ARM_THM_CALL} (10) e \stc{R_ARM_THM_JUMP24} (30): \texttt{bl} e \texttt{b.w}, distanze relative. Il loader le controlla e non le cambia.
+\end{stpitem}
+% =====================================================================
+\section{L'host tool e il formato IMG1}\label{stp:host}
+% =====================================================================
+
+\stc{tools/mkimage.py} gira sul PC e crea \stc{build/fs.img} (requisito R2). Nella versione big fa una cosa sola: impacchetta gli ELF \textbf{byte per byte}. Controllarli e rilocarli tocca al kernel (B1); il formato SFT1 e il comando \stc{flat} servono solo alla small. Usa solo la libreria standard di Python~3.
+
+\subsection{Il formato IMG1}\label{stp:img1}
+
+\stpfig[0.93\textwidth]{immagine_img1}{Il formato IMG1 con i valori del \texttt{build/fs.img} verificato, e un esempio di allineamento.}
+
+Tutti i numeri sono a 32 bit senza segno, little-endian.
+\begin{stptable}{@{}P{0.11}P{0.19}P{0.64}@{}}{Header (20 byte) e voce della directory (24 byte).}{img1}
+Byte & Campo & Valore \\
+\midrule
+0..3 & \stc{magic} & \stc{49 4d 47 31} = \stc{IMG1}; come numero \stc{0x31474d49} \\
+4..7 & \stc{version} & 1 \\
+8..11 & \stc{image_size} & dimensione totale, da 20 a \stc{0x00200000} (2~MiB) \\
+12..15 & \stc{count} & voci della directory, da 1 a 32 \\
+16..19 & \stc{directory_offset} & multiplo di 4, almeno 20 (il packer usa sempre 20); \stc{directory_offset} + \stc{count} $\times$ 24 senza overflow e $\le$ \stc{image_size} \\
+\midrule
+0..15 & \stc{name} & 1--15 caratteri tra \stc{A-Z a-z 0-9 _ -}, poi NUL e zeri; nomi tutti diversi \\
+16..19 & \stc{offset} & inizio del file: multiplo di 4, dopo la fine della directory arrotondata a 4 (\stc{contents_start}) \\
+20..23 & \stc{size} & dimensione esatta, almeno 40; \stc{[offset, offset + size)} dentro l'immagine e senza sovrapposizioni \\
+\end{stptable}
+Le voci possono essere in qualunque ordine, tra i file possono esserci buchi e le dimensioni non devono essere multiple di 4. Se \emph{una} regola è violata \emph{tutta} l'immagine è invalida: \stc{ls} stampa \stc{error: no valid image}, \stc{run} \stc{error: program cannot be loaded}. In più il packer deve tenere l'ordine della riga di comando, riempire con zeri, far finire \stc{image_size} con l'ultimo file e rifiutare zero file, più di 32 e più di 2~MiB.
+
+\begin{stpver}[I primi byte dell'immagine verificata]
+172\,796 byte (\stc{fc a2 02 00} = \stc{0x0002A2FC}), 9 programmi; la prima voce è \stc{print_plain}, offset 236 = $20 + 9\times24$, size 18\,868 (\stc{0x49b4}). L'immagine un tempo committata, costruita su un'altra macchina, era di 174\,732 byte. L'esempio della figura, provato con il tool vero, dà \stc{IMG1: out.img (1404 bytes, 2 programs)}.
+\end{stpver}
+
+\subsection{Lo script}\label{stp:script}
+
+\begin{lstlisting}[style=stpsh]
+python3 tools/mkimage.py image build/fs.img NAME=PROGRAM.elf ...
+\end{lstlisting}
+Riuscito: \stc{IMG1: build/fs.img (172796 bytes, 9 programs)}, stato 0. Tutti i controlli vengono \emph{prima} della scrittura: se uno fallisce non si crea nessun file.
+\begin{stpdesc}
+  \item[Costanti (24--43).] Ogni numero del formato è scritto una volta sola e usato sia da chi costruisce sia da chi verifica. \stc{align_up} arrotonda al multiplo di 4: \stc{(value + 3) // 4 * 4}.
+  \item[\stc{read_programs} (46--89).] Per ogni argomento: \stc{partition("=")}; nome con \stc{NAME_RE.fullmatch} (non \stc{match}, così anche un a capo finale è rifiutato); nomi ripetuti; file esistente e leggibile; almeno 40 byte. Poi al massimo 32 programmi; lo zero lo esclude \stc{argparse} con \stc{nargs="+"}.
+  \item[\stc{build_image} (92--146).] Calcola gli offset senza scrivere; crea un \stc{bytearray} di zeri (riempimento e NUL dei nomi sono già a posto); scrive header (\stc{<4sIIII}), voci (\stc{<16sII}) e file. Oltre 2~MiB solleva \stc{ValueError}.
+  \item[\stc{verify_image} (149--209).] Rilegge l'immagine con tutte le regole che applicherà il kernel; per le sovrapposizioni ordina gli intervalli e confronta i vicini. Se scatta, il bug è nello script.
+  \item[\stc{write_output}, \stc{main} (212--266).] Crea la cartella, scrive su \stc{<output>.tmp} e rinomina con \stc{os.replace}: mai un \stc{fs.img} a metà. Un'interruzione brusca può lasciare il \stc{.tmp}, che si può cancellare.
+\end{stpdesc}
+
+\begin{stptable}{@{}P{0.372}P{0.599}@{}}{Gli errori: riga d'uso di \texttt{argparse} su standard error, poi \texttt{mkimage.py: error:} e il messaggio; stato 2.}{errori-tool}
+Situazione & Messaggio \\
+\midrule
+comando diverso da \stc{image} & \stc{argument command: invalid choice: ...} \\
+nessuna coppia & \stc{the following arguments are required: NAME=PROGRAM.elf} \\
+manca \stc{=}, il nome o il percorso & \stc{'<arg>': expected NAME=PROGRAM.elf} \\
+nome non valido & \stc{invalid program name '<nome>': use 1 to 15 characters from A-Z a-z 0-9 _ -} \\
+nome ripetuto & \stc{duplicate program name '<nome>'} \\
+file assente o illeggibile & \stc{cannot read '<file>': ...} \\
+file sotto i 40 byte & \stc{'<file>' is too small (39 bytes, at least 40 required)} \\
+più di 32 programmi & \stc{too many programs: 33 (maximum is 32)} \\
+immagine oltre 2~MiB & \stc{image too large: ... bytes (maximum is 2097152)} \\
+uscita non scrivibile & \stc{cannot write '<file>': ...} \\
+bug dello script (autocontrollo) & \stc{mkimage.py: internal error: ...}, stato 1 \\
+\end{stptable}
+
+\textbf{Perché non controlla gli ELF.} La validazione spetta al kernel, e il test kit mette apposta nell'immagine file rovinati che devono arrivarci: un packer severo li bloccherebbe prima. Il tool non compila e il test kit non lo usa: ha un proprio generatore.
+
+\textbf{I 16 test} (\stc{tools/test_mkimage.py}, in una cartella temporanea, lanciati dalla CI): layout con file di 41 e 40 byte (voci a 68 e 112, 3 byte di zeri); file qualunque di 64 byte accettato; limiti esatti (nome di 15 caratteri, 32 programmi); nome di 16 caratteri o con un punto; argomento senza uguale o senza nome; nome doppio, file assente, file di 39 byte; 33 programmi, immagine troppo grande; nessuna coppia, comando \stc{pack}; dopo un errore il vecchio file resta intatto.
+% =====================================================================
+\section{La shell}\label{stp:shell}
+% =====================================================================
+
+La shell (\stc{src/shell.c}, requisito R4) è un task \emph{statico}, compilato con il kernel, che gira non privilegiato: per leggere un tasto, stampare o avviare un programma usa le system call.
+
+\stpfig[0.90\textwidth]{shell_stati}{Il comportamento della shell: lettura della riga, comandi, attesa e ritorno al prompt.}
+
+\subsection{Come parte}\label{stp:avvio}
+
+\begin{stpenum}
+  \item \stc{Reset_Handler} (\stc{boot/startup.s}) copia \stc{.data}, azzera \stc{.bss}, abilita i fault separati, fissa le priorità delle eccezioni e chiama \stc{main()}.
+  \item \stc{main()} inizializza la UART, stampa \stc{scratch-os: kernel started}, avvia SysTick e MPU ed esegue \texttt{svc \#5}. Non riprende più.
+  \item \stc{svc_dispatch} riconosce il 5 chiamato dal kernel sullo stack principale e chiama \stc{task_start_first} (\stc{kernel/task.c}), che chiama \stc{task_project_configure()}. Nel kernel questa funzione è \emph{weak} e vuota; il linker usa la nostra versione \emph{strong} di \stc{shell.c}, che chiama \stc{task_configure_shell(...)} e registra nome, funzione di partenza, stack e memoria.
+  \item \stc{task_start_first} copia in RAM i valori iniziali delle variabili della shell, prepara il suo stack e la segna READY; fa lo stesso con l'idle, sceglie la shell come primo task, stampa \stc{scheduler: round robin, quantum 5 ticks} e programma la MPU.
+  \item L'uscita dalla \stc{svc} con \stc{0xFFFFFFFD} (thread mode, stack di processo) fa partire \stc{shell_main()}, non privilegiata.
+\end{stpenum}
+
+\paragraph{La partizione.} Stack da 1~KiB in \stc{0x20000000}--\stc{0x200003FF}, variabili da \stc{0x20000400}, spazio libero fino a \stc{0x20000FFF}. Il linker script vi mette solo le variabili di \stc{shell.o} (regola \stc{*shell.o(.data .data.* .bss .bss.* COMMON)}): il sorgente deve quindi chiamarsi \stc{src/shell.c}, e una variabile della shell scritta in un altro file causerebbe un fault. La nostra shell non ha globali (0 byte): buffer e nomi stanno sullo stack.
+
+\paragraph{La registrazione (righe 6--14 e 181--195).} \stc{_shell_stack_top} e gli altri simboli sono indirizzi stabiliti dal linker, non variabili: si dichiarano \stc{extern} come array, perché il nome di un array vale il suo indirizzo (\stc{task.c} fa lo stesso con \stc{_idle_*}). \stc{_shell_data_load} è \stc{const} perché sta in FLASH.
+\begin{stptable}{@{}P{0.25}P{0.25}P{0.44}@{}}{I parametri di \texttt{task\_configure\_shell}.}{registrazione}
+Parametro & Che cosa si passa & Perché \\
+\midrule
+\stc{name}, \stc{entry} & \stc{"shell"}, \stc{shell_main} & l'indirizzo della funzione: con \stc{shell_main()} verrebbe eseguita subito, dentro il kernel \\
+\stc{stack_top} & \stc{_shell_stack_top} & il frame iniziale viene costruito sotto questo indirizzo \\
+\stc{part_start}, \stc{part_end} & \stc{_shell_part_start}, \stc{_shell_part_end} (cast a \stc{uint32_t}) & regione MPU e controllo dei puntatori \\
+\stc{data_start}, \stc{data_end}, \stc{data_load} & \stc{_shell_data_start}, \stc{_end}, \stc{_load} & il kernel copia i valori iniziali da FLASH a RAM \\
+\end{stptable}
+
+\subsection{Lettura della riga}
+
+\stc{shell_main} (165--179) ripete all'infinito: stampa \stc{scratch> } (spazio finale, nessun a capo), \stc{read_line(line)}, \stc{execute(line)}. Non deve mai terminare: il frame iniziale ha \stc{lr = task_exit}, quindi un \stc{return} chiuderebbe la shell per sempre.
+
+\stc{read_line} (16--55) legge un carattere alla volta con \stc{sys_read()}, che non aspetta mai:
+\begin{stpitem}
+  \item $-1$ (niente in arrivo): \stc{task_delay(1)}, cioè dorme un tick (10~ms) lasciando girare l'idle, poi riprova. Con \stc{task_yield()} lo scheduler tornerebbe subito alla shell e la CPU resterebbe sempre occupata;
+  \item \texttt{\textbackslash r} o \texttt{\textbackslash n}: stampa un a capo, chiude la stringa e termina;
+  \item altro carattere: se la riga ne ha meno di 31 (\stc{LINE_MAX}) lo salva e lo ristampa, altrimenti lo ignora in silenzio fino a fine riga. Il buffer è di 32 byte.
+\end{stpitem}
+Niente messaggi extra né modifica della riga, perché il test kit confronta ogni carattere. L'eco usa \texttt{printf("\%c")} e non \stc{sys_write}: se la UART non accetta tutto subito, \stc{printf} riprova, mentre \stc{sys_write} restituisce solo quanti byte ha preso.
+
+\subsection{Interpretazione dei comandi}
+
+\stc{skip_prefix(line, prefix)} (57--74) restituisce il puntatore al resto della riga se \stc{line} comincia con \stc{prefix}, altrimenti 0. Copre due casi: il confronto esatto (il resto è la stringa vuota) e il comando con argomento (dopo \stc{"run "} il resto è il nome, non copiato: resta sullo stack della shell, dove la SVC 13 può leggerlo). \stc{execute} (133--163) accetta solo \stc{help}, \stc{ls} e \stc{run} + spazio + nome non vuoto; gli spazi non vengono tolti. \stc{help} usa tre \stc{printf} solo per leggibilità: il buffer interno di 64 byte non è un limite, perché quando è pieno viene inviato.
+
+\begin{stptable}{@{}P{0.434}P{0.537}@{}}{Casi limite della riga di comando (verificati in QEMU).}{casi-shell}
+Riga digitata & Risultato \\
+\midrule
+\stc{help} & \stc{help - show commands}, \stc{ls - list programs}, \stc{run <name> - run a program} (tre righe) \\
+riga vuota; \stc{helpx}, \stc{HELP}, \stc{ls x}; \stc{help} con uno spazio prima o dopo; \stc{run} da solo o con il solo spazio & \stc{error: unknown command} \\
+\stc{run x} & SVC 13 con il nome \stc{x} \\
+\stc{run} con due spazi e \stc{print_plain} & il nome comincia con uno spazio, non può esistere: \stc{error: program not found} \\
+\stc{run abcdefghijklmnopqrst} (20 caratteri) & \stc{error: program cannot be loaded}: la riga lascia fino a 27 caratteri ($31-4$), la SVC 13 ne accetta 15 e restituisce $-1$ \\
+una riga di 40 caratteri & la shell ne tiene ed echeggia solo i primi 31 \\
+\end{stptable}
+
+\subsection{\texttt{ls} e \texttt{run}}\label{stp:lsrun}
+
+\stc{cmd_ls} e \stc{cmd_run} sono alle righe 76--131.
+
+\textbf{\stc{cmd_ls}} chiama la SVC 11: se il risultato è negativo stampa \stc{error: no valid image}. Poi, per ogni indice, chiede il nome con la SVC 12 e lo stampa se la chiamata restituisce~0: solo i nomi, nell'ordine della directory. Il buffer \stc{name[16]} sta sullo stack, perché la SVC 12 accetta solo destinazioni nella partizione del chiamante.
+
+\textbf{\stc{cmd_run}} chiama la SVC 13 e traduce il risultato:
+\begin{stptable}{@{}lll@{}}{Come la shell traduce il risultato della SVC 13.}{traduzione}
+Risultato & Significato & La shell stampa \\
+\midrule
+id $\ge 0$ & programma caricato e avviato & niente; attende con la SVC 14 \\
+$-2$ & programma non trovato & \stc{error: program not found} \\
+$-3$ & nessuno slot libero & \stc{error: no free slot} \\
+$-1$, $-4$ & nome, immagine o file non validi & \stc{error: program cannot be loaded} \\
+\end{stptable}
+Durante l'attesa la shell è \stc{TASK_WAITING}, quindi il prompt non compare. Quando il programma finisce, il kernel stampa la riga di uscita o quelle del fault, libera lo slot, scrive lo stato nell'\texttt{r0} salvato della shell e la rimette pronta. La shell ignora lo stato, perché il messaggio è già uscito, e ristampa il prompt. Se il programma è già finito quando arriva la SVC 14, lo stato salvato torna subito.
+% =====================================================================
+\section{Le system call 11--14 e il controllo dei puntatori}\label{stp:svc}
+% =====================================================================
+
+Shell e programmi parlano con il loader solo con quattro system call (requisito R5).
+\begin{stptable}{@{}P{0.05}P{0.30}P{0.59}@{}}{Le quattro system call del loader. L'errore $-1$ viaggia come \texttt{0xFFFFFFFF}.}{svc}
+N. & Funzione & Risultato \\
+\midrule
+11 & \stc{int sys_image_count(void)} & numero di voci, 1..32; $-1$ se l'immagine non è valida \\
+12 & \stc{int sys_image_name(unsigned index, char *name, unsigned capacity)} & 0 e nome completo con NUL; $-1$ per immagine o indice non validi, \stc{capacity} fuori da 1..16, destinazione fuori dalla partizione, nome che non ci sta (copiata la prima parte, terminata) \\
+13 & \stc{int sys_program_run(const char *name)} & task id $\ge 0$; $-1$ nome, puntatore o immagine non validi; $-2$ non trovato; $-3$ nessuno slot; $-4$ file non valido \\
+14 & \stc{int sys_program_wait(int task_id)} & 0 dopo return o exit, $-2$ dopo un fault recuperato; $-1$ per 0, il proprio id, un id malformato, sconosciuto o vecchio \\
+\end{stptable}
+
+\subsection{Il percorso di una system call}\label{stp:percorsosvc}
+
+\stpfig[0.93\textwidth]{percorso_svc}{Il percorso di \texttt{sys\_image\_count()} dalla shell al kernel e ritorno; a destra, il frame salvato dall'hardware.}
+
+\begin{stpenum}
+  \item La shell chiama \stc{sys_image_count()}. Il prototipo e i numeri dei servizi stanno in \stc{lib/syscalls.h}; il corpo è uno stub di \stc{lib/syscalls.s} (199--230), \texttt{svc \#11} e \stc{bx lr}. Il numero è scritto dentro l'istruzione, quindi i due file devono coincidere. Gli argomenti viaggiano in \texttt{r0}--\texttt{r2}.
+  \item L'eccezione salva sullo stack del chiamante otto registri, il \emph{frame}: \texttt{r0}--\texttt{r3}, \texttt{r12}, \texttt{lr}, \texttt{pc}, \texttt{xPSR}. \stc{SVC_Handler} (\stc{kernel/svc_entry.s}) guarda il bit~2 di \texttt{lr} (\stc{EXC_RETURN}): 1 = frame sullo stack di processo (un task), 0 = stack principale (\stc{main}). Poi chiama \stc{svc_dispatch(frame, exc_return)}.
+  \item \stc{svc_dispatch} (\stc{syscall.c:526-596}) legge il numero nel byte basso dell'istruzione \stc{svc}, 2 byte prima del \texttt{pc} salvato (per \texttt{svc \#11} in memoria ci sono \stc{0x0B 0xDF}).
+  \item Se \stc{table[n]} esiste, la chiama con \texttt{r0}, \texttt{r1}, \texttt{r2} e scrive il risultato nell'\texttt{r0} salvato; altrimenti scrive $-1$. All'uscita l'hardware ripristina i registri: il risultato è il valore di ritorno dello stub.
+\end{stpenum}
+
+\begin{stpitem}
+  \item \textbf{La tabella} usa la forma \stc{[SYS_IMAGE_COUNT] = ...}, che mette ogni funzione al suo numero; \stc{TABLE_SIZE} si calcola con \stc{sizeof} e ora copre 0--14. Danno $-1$ lo 0, i numeri da 15 in su e il 5 chiamato da un task: \stc{SYS_START_TASKS} non ritorna al chiamante e vale solo per il kernel, sullo stack principale, prima del primo task.
+  \item \textbf{La firma} è uguale per tutte le \stc{_impl}: tre \stc{uint32_t} in ingresso e uno in uscita. I puntatori arrivano come numeri.
+  \item \textbf{Nel kernel si stampa con \stc{kprintf}}, che scrive direttamente sulla UART. \stc{printf} esegue una \stc{svc}, che dentro un'eccezione di priorità uguale o più alta manda in HardFault (\stc{HFSR=0x40000000}, bit FORCED).
+\end{stpitem}
+
+\subsection{Il controllo dei puntatori}\label{stp:puntatori}
+
+Il task non è privilegiato, il kernel sì: se il kernel usasse un puntatore senza controllarlo, il task potrebbe fargli leggere o scrivere memoria che da solo non può toccare. Tutti i controlli usano la funzione della base \stc{in_range} (\stc{syscall.c:59-64}):
+\begin{lstlisting}[style=stpc]
+return p >= start && p <= end && len <= end - p;
+\end{lstlisting}
+È scritta con \stc{end - p} perché \stc{p + len} con un \stc{p} enorme ripartirebbe da zero e direbbe ``dentro''; la sottrazione è sicura dopo \stc{p <= end}.
+
+\begin{stptable}{@{}P{0.330}P{0.640}@{}}{Le regole sui puntatori, servizio per servizio.}{puntatori}
+Servizio & Il puntatore è accettato se \\
+\midrule
+SVC 1 (\stc{sys_write}) & tutto il buffer sta nella partizione del chiamante o in FLASH (\stc{0x00000000}--\stc{0x003FFFFF}) \\
+SVC 8 (\stc{task_delay_until}) & la word da 4 byte sta nella partizione ed è allineata a 4 \\
+SVC 12 (\stc{sys_image_name}) & tutta la destinazione (\stc{capacity} byte) sta nella partizione; la FLASH \emph{non} va bene \\
+SVC 13 (\stc{sys_program_run}) & ogni byte letto del nome sta nella partizione o in FLASH \\
+\end{stptable}
+Per un programma caricato la partizione è tutto lo slot, codice compreso: un puntatore al proprio codice è un argomento valido (importante per il bug R1, \stpsez{r1}). Le SVC arrivano solo da task, quindi \stc{tcb_current} è valido; prima del primo task \stc{sys_write} si fida del kernel.
+
+\subsection{L'immagine nel kernel e la SVC 11}\label{stp:svc11}
+
+Due \stc{struct} con campi a dimensione fissa, \stc{img_header} e \stc{img_dirent} (\stc{syscall.c:37-51}), ricalcano IMG1. Il cast di \stc{&__fs_image_start} a queste strutture non copia niente: sovrappone una mappa alla FLASH, e funziona perché tutti i campi sono word allineate.
+
+\stpfig[0.86\textwidth]{image_valid_controlli}{I controlli dell'immagine IMG1 nel kernel.}
+
+\begin{stpitem}
+  \item \textbf{\stc{image_header_count()}} (224--271) controlla solo l'header (figura, a sinistra) e restituisce \stc{count} o $-1$. La fine della directory, \stc{directory_offset + count * 24}, è rifiutata se va in overflow o supera \stc{image_size}: senza, un \stc{count} enorme farebbe leggere fuori dalla FLASH.
+  \item \textbf{\stc{image_valid()}} (372--443) chiama per prima \stc{image_header_count()}, poi controlla ogni voce: caratteri del nome (\stc{name_char_ok}) e lunghezza 1--15; \stc{offset} multiplo di 4 e \stc{size} $\ge 40$; file dopo la directory e dentro l'immagine, senza somme; nome diverso (\stc{same_name}) e nessuna sovrapposizione con le voci precedenti. È quadratico, ma su 32 voci al massimo.
+  \item \textbf{SVC 11, 12 e 13 usano lo stesso \stc{image_valid()}}: \stc{ls} e \stc{run} non possono dare risposte diverse sulla stessa immagine. \stc{image_valid} non può chiamare la SVC 11, che ora chiama lei: si rincorrerebbero fino a esaurire lo stack del kernel. Per questo \stc{image_header_count} è separata (bug R2, \stpsez{r2}). In alto nel file serve la dichiarazione anticipata di \stc{image_valid}.
+\end{stpitem}
+
+\begin{stpver}[Immagini rovinate in QEMU]
+Con due voci di nome \stc{print_plain}, o con il solo segnaposto di 25 byte \stc{SCRATCH-OS-PROJECT-IMAGE}, \stc{ls} stampa \stc{error: no valid image}, \stc{run} stampa \stc{error: program cannot be loaded} e la shell continua a funzionare.
+\end{stpver}
+
+\subsection{La SVC 12: il nome di una voce}\label{stp:svc12}
+
+\stc{sys_image_name_impl} (292--338), nell'ordine: immagine valida e \stc{index < count} (chiama la SVC 11, quindi eredita tutti i controlli); \stc{capacity} tra 1 e 16; destinazione nella partizione, altrimenti un task farebbe scrivere il kernel dove vuole; copia un byte alla volta e restituisce 0 appena copia il NUL. Se il NUL non arriva entro \stc{capacity} byte, lo scrive nell'ultimo byte e restituisce $-1$. Con il nome \stc{abcdefghijklmno} (15 caratteri):
+\begin{stptable}{@{}lll@{}}{Copia e troncamento.}{troncamento}
+\stc{capacity} & Byte copiati & Risultato \\
+\midrule
+16 & \stc{a}\dots\stc{o} e il NUL & 0, nome completo \\
+15 & \stc{a}\dots\stc{n}, poi NUL & $-1$, \stc{"abcdefghijklmn"} \\
+1 & solo il NUL & $-1$, stringa vuota \\
+\end{stptable}
+Il ciclo arriva fino all'ultimo byte (\stc{i < a2}). Una versione precedente si fermava uno prima e \stc{ls} non elencava i nomi di 15 caratteri (bug R3).
+
+\subsection{Le SVC 13 e 14}
+
+\textbf{SVC 13.} Il nome deve essere non vuoto e finire con NUL entro 16 byte. I caratteri non vengono controllati contro le regole dei nomi: un nome impossibile semplicemente non si trova e dà $-2$. Tutto il resto è in \stpsez{loader}.
+
+\textbf{SVC 14} (codice dato, \stc{syscall.c:213-222}). Legge PSP per trovare il frame del chiamante e passa a \stc{task_wait_program} l'indirizzo dell'\texttt{r0} salvato: lì il ciclo di vita scriverà lo stato quando il programma finisce (\stpsez{vita}).
+% =====================================================================
+\section{Il loader: la SVC 13 piano per piano}\label{stp:loader}
+% =====================================================================
+
+Dietro la SVC 13 (\stc{sys_program_run}) c'è tutto il loader: trovare il file nell'immagine, controllarlo, copiarlo in uno slot, correggerne gli indirizzi, creare il task (requisiti R6, R9 e B1).
+
+\subsection{Sei piani e una linea di non ritorno}\label{stp:piani}
+
+\stpfig[0.95\textwidth]{pipeline_svc13}{La pipeline della SVC 13: chi fa cosa, gli errori di ogni piano e la linea di non ritorno.}
+
+Ogni piano si fida delle garanzie di quello sopra e non sa come le ha ottenute. Il coordinatore è \stc{sys_program_run_impl} (\stc{kernel/syscall.c:473-525}, Antonio): non sa leggere un ELF né correggere indirizzi, ma stabilisce l'ordine, passa i dati e, solo se tutto è valido, scrive.
+
+\begin{stptable}{@{}P{0.058}P{0.262}P{0.496}P{0.097}@{}}{I piani della SVC 13.}{piani}
+Piano & Chi e dove & Che cosa fa $\rightarrow$ che cosa consegna & Errori \\
+\midrule
+1 & Antonio, \stc{syscall.c} & copia il nome, valida l'immagine, cerca il programma, sceglie lo slot $\rightarrow$ \stc{f}, \stc{size}, \stc{slot}, \stc{slot_base}, nome & $-1$, $-2$, $-3$ \\
+2 & Gianluigi e Athena, \stc{elf.c}, \stc{elf_sections.c} & \stc{elf_check_layout}: controlla l'ELF $\rightarrow$ il piano di carico & $-4$ \\
+3 & Simone, \stc{reloc.c} & \stc{elf_check_relocs}: controlla tutte le relocation & $-4$ \\
+4 & Antonio, \stc{syscall.c} & copia il programma nello slot e azzera il BSS & nessuno \\
+5 & Simone, \stc{reloc.c} & \stc{elf_apply_relocs}: somma la base a ogni indirizzo assoluto $\rightarrow$ slot pronto & nessuno \\
+6 & codice dato (+ Antonio), \stc{task.c} & \stc{task_program_create}: task READY e riga \stc{loader:}; poi \stc{task_program_set_code_size} $\rightarrow$ id & $-4$ (mai) \\
+D & Giulio, \stc{mpu.c}, \stc{task.c} & a ogni cambio di task chiude il programma nel suo slot e applica \stpwx & --- \\
+\end{stptable}
+
+\textbf{Sopra la linea (piani 1--3) si legge soltanto}: un rifiuto non cambia nessuno slot e non consuma nemmeno un id (il programma buono successivo ha ancora id~4). \textbf{Sotto (piani 4--6) si scrive}, e nessun passo può più fallire. Il motivo: il kernel è privilegiato e la MPU non lo ferma, quindi una scrittura sbagliata rovinerebbe il kernel o un altro slot senza nessun fault. Lo chiede R9.
+
+\subsection{Il contratto: \texttt{loader.h}}\label{stp:contratto}
+
+I piani si parlano solo con \stc{kernel/loader.h}: la \stc{struct load_plan} (il \emph{piano di carico}) e tre firme (le prime due restituiscono 0 o $-4$). I campi sono offset \textbf{nello slot}, tranne \stc{file_off}, che è \textbf{nel file}; l'indirizzo vero è \stc{slot_base + campo}.
+\begin{lstlisting}[style=stpc]
+int  elf_check_layout( const uint8_t *f, uint32_t size, struct load_plan *p );
+int  elf_check_relocs( const uint8_t *f, uint32_t size,
+                       const struct load_plan *p, uint32_t slot_base );
+void elf_apply_relocs( const uint8_t *f, uint32_t slot_base );
+\end{lstlisting}
+\begin{stptable}{@{}P{0.115}P{0.337}P{0.144}P{0.183}P{0.106}@{}}{I campi del piano di carico, con i valori di \texttt{thumb\_ptr} letti in QEMU.}{plan}
+Campo & Significato & Lo scrive & Lo usa & \stc{thumb_ptr} \\
+\midrule
+\stc{entry} & prima istruzione, bit Thumb a~1 & \stc{elf.c} & piano 6 & \stc{0x1} \\
+\stc{file_off} & da dove copiare, nel file & \stc{elf.c} & piano 4 & \stc{0x1000} \\
+\stc{copy_size} & quanti byte copiare & \stc{elf.c} & piano 4 & \stc{0x400} \\
+\stc{bss_start} & inizio della zona da azzerare (= \stc{copy_size}) & \stc{elf.c} & piani 3 e 4 & \stc{0x400} \\
+\stc{bss_end} & fine della zona da azzerare & \stc{elf.c} & piano 4 & \stc{0x400} \\
+\stc{code_end} & fine della parte eseguibile & \stc{elf_sections.c} & piano 3, MPU & \stc{0x310} \\
+\stc{mem_end} & fine del programma, $\le 3072$ & \stc{elf.c} & informativo & \stc{0x400} \\
+\end{stptable}
+\stc{code_end} è la fine reale del codice, non arrotondata. I 512 byte contano in altri due punti: \stc{elf_check_sections} vuole i dati dopo \stc{code_end} arrotondato a 512, e la MPU copre $\lceil$\stc{code_end}$/512\rceil$ sottoregioni intere.
+
+\stpfig[0.93\textwidth]{load_plan}{Il piano di carico di \texttt{thumb\_ptr} applicato: dal file allo slot.}
+
+\subsection{L'header comune \texttt{elf\_internal.h}}\label{stp:internal}
+
+\stc{kernel/elf_internal.h} (10--184) è incluso solo da \stc{elf.c}, \stc{elf_sections.c} e \stc{reloc.c}. Ogni cosa è scritta una volta: prima c'erano copie in due file.
+\begin{stpitem}
+  \item \textbf{Costanti}: lunghezze obbligatorie dei record (\stc{ELF_EHDR_SIZE} 52, \stc{ELF_PHDR_SIZE} 32, \stc{ELF_SHDR_SIZE} 40, \stc{ELF_REL_SIZE} 8, \stc{ELF_SYM_SIZE} 16); \emph{posizioni} dei campi (\stc{EH_*} header, \stc{SH_*} riga di sezione, \stc{R_*} record REL, \stc{ST_SHNDX} simbolo); \emph{valori} (\stc{PT_*} tipi di segmento, \stc{SHT_*} tipi di sezione, \stc{SHF_*} flag, \stc{R_ARM_*} tipi di relocation).
+  \item \textbf{\stc{struct elf_view}}: il ``quaderno'' del piano 2 (\stc{f}, \stc{size}, \stc{entry}, \stc{phoff}, \stc{phnum}, \stc{shoff}, \stc{shnum}, \stc{file_off}, \stc{file_size}, \stc{load_end}). È locale a \stc{elf_check_layout}; la scrive \stc{elf.c}, la legge \stc{elf_sections.c}. \textbf{\stc{struct elf_shdr}}: una riga della tabella delle sezioni già decodificata da \stc{elf_get_shdr}.
+  \item \textbf{\stc{elf_read16}, \stc{elf_read32}}: ricompongono numeri little-endian (\stc{19 00} = \stc{0x0019} = 25; \stc{90 48 00 00} = \stc{0x4890}). Ogni byte è convertito a \stc{uint32_t} prima dello spostamento, altrimenti \stc{p[3] << 24} sarebbe su un \stc{int} con segno e andrebbe in overflow da \stc{0x80} in su. Si legge un byte alla volta perché \stc{p} viene dal file e può non essere allineato (in C comportamento non definito, sul Cortex-M3 un possibile fault); per lo stesso motivo non si sovrappone una \stc{struct}, e nel kernel \stc{<elf.h>} non c'è. Non controllano niente: chi chiama sa già che i byte sono nel file.
+  \item \textbf{\stc{elf_fits(off, len, size)}}: \stc{off <= size && len <= size - off}, cioè \stc{[off, off + len)} sta in \stc{[0, size)}? I valori vengono da un file forse rovinato, quindi \stc{off + len} non si calcola mai: \stc{0xFFFFFFF0 + 0x20} darebbe \stc{0x10}. Il contenitore può essere il file, i 3072 byte, una sezione, la parte copiata. \stc{elf_fits(0, 3072, 3072)} = 1; \stc{(0, 3073, 3072)}, \stc{(3073, 0, 3072)} e \stc{(0xFFFFFFF0, 0x20, 3072)} = 0.
+  \item \textbf{\stc{static inline}}: una funzione normale in un header incluso da tre file darebbe ``multiple definition''. Con \stc{-O0} GCC non espande le inline, quindi nel kernel ce ne sono otto copie (tre in \stc{elf.o}, due in \stc{elf_sections.o}, tre in \stc{reloc.o}). Per averne una sola basterebbero i prototipi nell'header e le definizioni in \stc{elf.c}.
+\end{stpitem}
+
+\subsection{Piano 1: nome, immagine, ricerca, slot}\label{stp:piano1}
+
+Le funzioni di supporto sono in \stc{syscall.c:340-370} e \stc{445-471}. \stc{a0} è l'indirizzo del nome; \stc{a1} e \stc{a2} non servono.
+\begin{stpenum}
+  \item \textbf{Nome} ($-1$). \stc{copy_name} lo copia in un buffer del kernel da 16 byte. Prima di ogni byte \stc{i} chiede a \stc{caller_can_read(a0, i + 1)} se l'intervallo sta nella partizione del chiamante o in FLASH (fino a \stc{FLASH_LIMIT} = \stc{0x00400000}): legge solo quanto serve e si ferma al primo byte vietato, anche se il nome finisce a ridosso del bordo. Il chiamante può essere un programma (\stc{nonzero_slot}), quindi si guarda \stc{tcb_current}. Nome vuoto o senza NUL in 16 byte: $-1$.
+  \item \textbf{Immagine} ($-1$). \stc{image_valid()}: un'immagine rotta in un punto qualsiasi va rifiutata prima di fidarsi dei suoi offset.
+  \item \textbf{Ricerca} ($-2$). \stc{find_entry} scorre la directory con \stc{same_name}, un carattere alla volta fino al NUL: non c'è \stc{strcmp}, e \stc{==} confronterebbe gli indirizzi. \stc{img_entry(i)} fa il conto in byte dopo un cast a intero, perché l'aritmetica sul puntatore a \stc{struct} moltiplicherebbe per la sua dimensione.
+  \item \textbf{Slot} ($-3$). \stc{first_free_slot} prende il primo libero (lo vuole la traccia). \stc{slot_base = __program_slots_start + slot * 4096}: \stc{0x20002000} per lo slot~0, \stc{0x20003000} per lo slot~1. \stc{f = __fs_image_start + offset} punta all'ELF direttamente in FLASH, senza copie (R3): per \stc{thumb_ptr} \stc{0x002095ac} ($\texttt{0x00200000} + 38\,316$), \stc{size} 19\,576.
+\end{stpenum}
+
+\begin{stpver}[Il piano 1 in QEMU]
+Con un programma di prova: nome nella RAM della shell, oltre la FLASH (\stc{0x00400000}), a \stc{0xFFFFFFFF}, di 20 caratteri o vuoto danno $-1$; nome inesistente $-2$. Con quattro programmi vivi il quinto avvio dà $-3$ e nessuno slot cambia: gli altri tre hanno id 5, 6 e 7, e dopo la loro fine \stc{thumb_ptr} riparte nello slot~1 con id~9.
+\end{stpver}
+
+\subsection{Piano 2: il controllo dell'ELF}\label{stp:piano2}
+
+Il piano 2 risponde a una domanda: \emph{questo ELF si può caricare in uno slot, e come?} Riceve solo \stc{f} e \stc{size}: non gli serve sapere quale slot.
+\begin{stptable}{@{}P{0.09}P{0.36}P{0.34}P{0.12}@{}}{I passi del piano 2.}{piano2}
+Passo & Che cosa controlla & Funzione & Chi \\
+\midrule
+2.1 & header ELF e posizione delle due tabelle & \stc{check_header} (\stc{elf.c:49-203}) & Gianluigi \\
+2.2 & segmenti \stc{PT_LOAD} & \stc{check_segments} (\stc{elf.c:218-384}) & Gianluigi \\
+2.3--2.5 & sezioni, \stc{code_end}, entry & \stc{elf_check_sections} (\stc{elf_sections.c}) & Athena \\
+2.6 & riempimento del piano di carico & \stc{elf_check_layout} (\stc{elf.c:391-438}) & Gianluigi \\
+\end{stptable}
+Le regole di \stc{elf.c}: controllare con \stc{elf_fits} ogni offset e lunghezza \emph{prima} di usarli; solo 0 o $-4$, e un file sbagliato non manda mai in fault il kernel; sola lettura; niente globali. Ogni \stc{if} descrive il caso sbagliato e fa \stc{return -4}.
+
+\subsubsection{Passo 2.1: \texttt{check\_header}}
+
+\stpfig[0.97\textwidth]{elf_header_byte}{I 52 byte dell'header di \texttt{thumb\_ptr.elf}, con i campi controllati e il passo che li controlla.}
+
+\begin{stpdesc}
+  \item[2a] L'header sta nel file: \stc{elf_fits(0, 52, size)}. Viene per primo, perché già leggere il magic potrebbe uscire dal file. Qui si fermano i quattro file rotti della suite small, SFT1 di 44--48 byte.
+  \item[2b] Il magic, \stc{7f 45 4c 46}. Il test \stc{bad_magic} ci scrive \stc{"BAD!"}.
+  \item[2c] Classe 1 (32 bit), ordine dei byte 1 (little-endian), versione 1. \stc{bad_header} mette la classe a 2 (64 bit).
+  \item[3a] \stc{e_type} = 2 (\stc{ET_EXEC}; un \stc{.o} avrebbe 1, una libreria condivisa 3), \stc{e_machine} = 40 (\stc{EM_ARM}; un PC 62), \stc{e_version} = 1. I primi due sono da 2 byte, il terzo da 4: con la funzione di lettura sbagliata si leggerebbe mezzo numero, o anche il campo dopo.
+  \item[3b] Record da 52, 32 e 40 byte. Il codice usa lunghezze fisse: se un file dichiarasse righe da 56 byte leggeremmo pezzi di righe diverse, quindi si rifiuta.
+  \item[4a] Si riempie il quaderno. \stc{entry} è solo copiato: per controllarlo serve \stc{code_end}.
+  \item[4b] Le due tabelle hanno almeno una riga e stanno nel file. Le moltiplicazioni non vanno in overflow: \stc{phnum} e \stc{shnum} sono da 2 byte, $65\,535 \times 40 = 2\,621\,400$. Da qui in poi ogni riga delle tabelle si può leggere senza ricontrollare.
+\end{stpdesc}
+
+\begin{stpver}[Valori veri]
+\stc{thumb_ptr}: \stc{phoff} 52, \stc{phnum} 1, segmenti in 52--84; \stc{shoff} \stc{0x4890}, \stc{shnum} 25, sezioni fino a \stc{0x4c78} = 19\,576: la tabella delle sezioni è l'ultima cosa del file. Vale anche per \stc{print_plain} (\stc{0x45F4}--18\,868), da cui il test kit ricava \stc{truncated_elf} tagliandolo a 5119 byte, uno prima della fine del segmento: la tabella resta fuori e il file si ferma al 4b (riga 200 di \stc{elf.c}, verificato con GDB).
+\end{stpver}
+
+\subsubsection{Passo 2.2: \texttt{check\_segments}}
+
+\textbf{Una copia sola.} Il piano di carico ha un solo \stc{file_off} e un solo \stc{copy_size}, quindi il piano 4 copia un blocco unico. Per questo ci sono due regole più severe della traccia (scelta del gruppo): tutti i \stc{PT_LOAD} con byte nel file hanno lo stesso \stc{p_offset - p_vaddr}, e il BSS comincia dopo l'ultimo byte copiato. I nostri programmi hanno un solo \stc{PT_LOAD}; se \stc{prog.ld} cambiasse, va ricontrollato con \stc{readelf -l}.
+
+\begin{stptable}{@{}P{0.129}P{0.099}P{0.169}P{0.517}@{}}{Lo stato del giro. I valori di partenza sono ``al contrario'', così il primo segmento li aggiorna.}{giro}
+Variabile & Parte da & Alla fine & Significato \\
+\midrule
+\stc{delta} & 0 & \stc{v->file_off} & \stc{p_offset - p_vaddr}: l'offset X dello slot sta a X + \stc{delta} nel file \\
+\stc{have_delta} & 0 & deve valere 1 & c'è almeno un \stc{PT_LOAD} con byte nel file \\
+\stc{min_addr} & 3072 & deve valere 0 & il \stc{vaddr} più basso \\
+\stc{file_end} & 0 & \stc{v->file_size} & fine, in memoria, dei byte presi dal file \\
+\stc{load_end} & 0 & \stc{v->load_end} & fine, in memoria, di tutto, BSS compreso \\
+\end{stptable}
+
+\begin{stpdesc}
+  \item[5a] Legge la riga: \stc{p_type} (+0), \stc{p_offset} (+4), \stc{p_vaddr} (+8), \stc{p_filesz} (+16), \stc{p_memsz} (+20). Ignora \stc{p_paddr}, \stc{p_flags} (\stpwx{} viene da \stc{code_end}) e \stc{p_align}.
+  \item[5b] \stc{PT_DYNAMIC} (linking dinamico) è rifiutato. Gli altri tipi e i \stc{PT_LOAD} con \stc{memsz} 0 si saltano con \stc{continue}: un \stc{return} lascerebbe le righe dopo senza controllo.
+  \item[5c] Due contenitori: \stc{[vaddr, vaddr + memsz)} nei 3072 byte dello slot (\stc{SLOT_PROG_MAX}), \stc{[offset, offset + filesz)} nel file; e \stc{filesz <= memsz}. Qui si ferma \stc{too_large}, con \stc{p_memsz} = 3073 (riga 294).
+  \item[6a] Solo con byte nel file: \stc{offset < vaddr} renderebbe \stc{delta} ``negativo'' e si rifiuta; il primo segmento fissa \stc{delta}, gli altri devono coincidere; \stc{file_end} tiene la fine più alta.
+  \item[6b] Per tutti i \stc{PT_LOAD}, anche solo BSS: aggiorna \stc{min_addr} e \stc{load_end}. La somma è sicura grazie a 5c.
+  \item[6c] Dopo il giro: \stc{have_delta} = 1, \stc{min_addr} = 0, copia unica \stc{[delta, delta + file_end)} dentro il file.
+  \item[6d] Secondo giro: nessun BSS prima di \stc{file_end}, altrimenti la copia metterebbe byte del file dove servono zeri. Serve un giro a parte perché \stc{file_end} si conosce solo alla fine del primo.
+  \item[6e] Scrive \stc{file_off}, \stc{file_size}, \stc{load_end}.
+\end{stpdesc}
+\stc{thumb_ptr}: \stc{delta} \stc{0x1000}, \stc{file_end} = \stc{load_end} = \stc{0x400}, \stc{min_addr} 0, niente BSS. Con due segmenti A (\stc{0x000}, \stc{memsz} \stc{0x400}) e B (\stc{0x400}, \stc{memsz} \stc{0x100}): \stc{min_addr} va da 3072 a 0 e resta 0, \stc{load_end} passa da 0 a \stc{0x400} e poi a \stc{0x500}.
+
+\subsubsection{Passi 2.3--2.5: \texttt{elf\_check\_sections}}\label{stp:sezioni}
+
+Prima del ciclo: l'entry deve avere il bit Thumb a~1 (\stc{v->entry & 1u}); per i confronti si usa l'indirizzo vero, \stc{v->entry & ~1u} (\stc{0x125} dà \stc{0x124}). Poi, per ogni sezione:
+\begin{stpenum}
+  \item \textbf{niente \stc{RELA} né \stc{DYNAMIC}}, nemmeno non allocate: RELA ha record da 12 byte con l'addendo esplicito, noi gestiamo solo REL. Gli altri tipi sconosciuti non si rifiutano;
+  \item \textbf{ogni \stc{REL} ha i record nel file}: \stc{entsize} 8, \stc{size} multiplo di 8. Sta prima del passo 3 perché le REL non hanno il flag \texttt{A} e la traccia vuole nel file anche i record ignorati;
+  \item \textbf{le non allocate} (debug, stringhe, simboli, REL) non servono altro: \stc{continue};
+  \item \textbf{in memoria}: \stc{elf_fits(addr, size, load_end)};
+  \item \textbf{nel file}, se non è \stc{NOBITS}: dentro la parte copiata (prima \stc{offset >= file_off}, così la sottrazione è sicura) e con \stc{offset - file_off} uguale ad \stc{addr}, altrimenti i controlli delle relocation leggerebbero byte diversi da quelli che finiscono nello slot. In un file del linker vale sempre;
+  \item \textbf{prima le sezioni in sola lettura, poi le scrivibili} (flag \stc{SHF_WRITE}, ricordato in \stc{seen_write}); si segna \stc{first_writable_addr}. La traccia lo chiede solo al convertitore della small: noi lo applichiamo per \stpwx;
+  \item \textbf{codice} (\stc{SHF_EXECINSTR}): \stc{code_end} è il massimo di \stc{addr + size}; se l'entry cade nella sezione, \stc{entry_ok} = 1.
+\end{stpenum}
+Alla fine: \stc{entry_ok} deve valere 1 (un file senza codice è quindi rifiutato), e la prima sezione scrivibile non può cominciare prima di \stc{(code_end + 511u) & ~511u}, così codice e dati non condividono mai una sottoregione MPU. Con il codice che finisce a \stc{0x2A0} il confine è \stc{0x400}: dati a \stc{0x2C0} fanno rifiutare il file. Senza sezioni scrivibili (\stc{0xFFFFFFFF}) il controllo si salta.
+
+\begin{stpatt}[Una scelta di progetto, non un requisito]
+Il confine a 512 byte è giusto solo perché \stc{prog.ld} allinea \stc{.data}: senza, rifiuterebbe ELF validi. Controllo e allineamento sono nati insieme (bug I3 e I4, \stpsez{integrazione}). La traccia dice che il kernel \emph{non} deve controllare nomi delle sezioni, contenuto di debug e stringhe, campi dei simboli che non usa. Indici, record e simboli delle REL li controlla il piano 3.
+\end{stpatt}
+
+\stc{thumb_ptr}: \stc{.text} \texttt{AX} \stc{0x0}--\stc{0x310}, nel file a \stc{0x1000}; \stc{.data} e \stc{.bss} \texttt{WA} vuote a \stc{0x400}; sette REL con i record nel file. \stc{code_end} = \stc{0x310}, arrotondato \stc{0x400}: va bene.
+
+\subsubsection{Passo 2.6: \texttt{elf\_check\_layout}}
+
+È l'unica funzione pubblica del piano 2: chiama nell'ordine i tre controlli (\stc{||} evita di leggere tabelle non ancora verificate) e riempie il piano. Con $-4$ il contenuto di \stc{*p} non vale niente. La struttura si dichiara \stc{struct elf_view v;} e non \stc{= { 0 }}: con \stc{-O0} GCC può tradurre l'azzeramento in una chiamata a \stc{memset}, che senza libreria C non esiste (\stc{undefined reference to 'memset'}); sul PC non si vedrebbe. Qui non serve, perché tutti i campi vengono scritti prima di essere letti. La \stc{struct load_plan plan = { 0 }} della SVC 13, sette word, viene azzerata con istruzioni dirette: verificato, \stc{memset} non compare nel kernel.
+
+\subsection{Piano 3: il controllo delle relocation}\label{stp:piano3}
+
+\stc{elf_check_relocs} (Simone, \stc{reloc.c:5-319}) controlla ogni voce lasciata dal linker e non scrive niente. Usa \stc{f} e \stc{size}; dal piano di carico solo \stc{bss_start} e \stc{code_end}; \stc{slot_base} solo per il controllo di overflow di \stc{slot_base + word}. Quest'ultimo parametro è stato aggiunto al contratto: per questo lo slot si sceglie \emph{prima} di guardare il file. Dal piano 2 sa già che l'header è valido, la tabella delle sezioni è nel file e non ci sono \stc{RELA}.
+
+\subsubsection{Che cosa serve sapere dell'ELF}
+
+\begin{stpdesc}
+  \item[Tabella delle sezioni.] Parte da \stc{e_shoff} (byte 32 dell'header, 4 byte) e ha \stc{e_shnum} righe (byte 48, 2 byte) da 40 byte. Di ogni riga servono: byte 4 \stc{sh_type} (\stc{REL} = 9, \stc{SYMTAB} = 2); 8 \stc{sh_flags} (W = 1, \textbf{A = 2}, X = 4); 12 \stc{sh_addr}, l'offset nello slot; 16 \stc{sh_offset}, nel file; 20 \stc{sh_size}; 24 \stc{sh_link}, per una REL la riga della tabella dei simboli; 28 \stc{sh_info}, per una REL la riga della sezione da correggere; 36 \stc{sh_entsize}. Sono le colonne \texttt{Type}, \texttt{Flg}, \texttt{Addr}, \texttt{Off}, \texttt{Size}, \texttt{Lk}, \texttt{Inf}, \texttt{ES} di \stc{readelf -S}.
+  \item[Record REL (8 byte).] \stc{r_offset} è il \textbf{site}, dove sta la cosa da correggere, come offset nello slot. \stc{r_info} contiene il \textbf{tipo} nel byte basso (\stc{r_info & 0xFF}) e l'\textbf{indice del simbolo} nei 24 alti (\stc{r_info >> 8}).
+  \item[Simbolo (16 byte).] Serve solo \stc{st_shndx} (byte 14, 2 byte): 0 (\stc{SHN_UNDEF}, \texttt{UND} in \stc{readelf -s}) vuol dire non definito.
+  \item[Il valore del simbolo non serve.] In una \stc{REL} il linker ha già scritto nella word l'indirizzo calcolato con base 0. Spostando il programma di \stc{slot_base}, \emph{ogni} indirizzo si sposta di \stc{slot_base}: nuova word = vecchia word + \stc{slot_base}. Con \stc{RELA} l'addendo starebbe invece nel record.
+\end{stpdesc}
+
+\stpfig[0.97\textwidth]{catena_rel}{Dalla sezione REL alla sezione bersaglio e alla tabella dei simboli, con i valori di \texttt{thumb\_ptr.elf}.}
+
+\subsubsection{I controlli, passo per passo}\label{stp:passi3}
+
+La numerazione è quella dei commenti nel codice.
+\begin{stpdesc}
+  \item[3.1] Legge \stc{shoff} e \stc{shnum} (\stc{0x4890}, 25) senza ricontrollarli e azzera \stc{abs_seen}.
+  \item[3.2] Scorre tutte le righe e tiene solo il tipo \stc{REL}: si decide per tipo e flag, mai per nome. Per \stc{.rel.text}: \stc{rel_off} \stc{0x3cc0}, \stc{rel_size} \stc{0x98}, \stc{entsize} 8, \stc{link} 22, \stc{info} 1.
+  \item[3.3] La sezione REL è fatta bene? Record da 8 byte in numero intero; tutti nel file, altrimenti si leggerebbe il programma successivo dell'immagine; \stc{info} e \stc{link} minori di \stc{shnum}. Vale per \emph{tutte} le REL, anche quelle poi ignorate.
+  \item[3.4] Il bersaglio finisce nello slot? Se alla riga \stc{info} manca il bit \texttt{A} (è debug) si salta: in \stc{thumb_ptr} 6 sezioni REL su 7, 331 record. Il bit si guarda sul \emph{bersaglio}: le REL hanno solo il flag \texttt{I} (\stc{0x40}, ``\stc{sh_info} è un indice di sezione''). Poi si leggono, una volta per sezione, \stc{tgt_addr}, \stc{tgt_off}, \stc{tgt_size} (0, \stc{0x1000}, \stc{0x310}).
+  \item[3.5] La tabella dei simboli, raggiunta da \stc{link}: tipo \stc{SYMTAB}, voci da 16 byte in numero intero, tutte nel file. \stc{sym_off} \stc{0x3784}, \stc{sym_size} \stc{0x3d0}, quindi \stc{nsyms} = 61.
+  \item[3.6] Ogni record, in quest'ordine. \emph{Tipo ammesso?} Se no, \stc{kprintf} stampa \stc{loader: unsupported relocation type N} (decimale) e si rifiuta: il controllo viene prima di quelli sul simbolo perché la traccia vuole il messaggio prima del rifiuto, anche se il record ha pure un simbolo rotto. \emph{Il simbolo esiste?} \stc{sym < nsyms}, prima di usarlo: un indice fino a $2^{24}-1$ farebbe leggere fuori dal file. \emph{È definito?} Se no, nessuno sa dove punta e la traccia vuole il rifiuto.
+\end{stpdesc}
+
+\paragraph{3.7 \texttt{R\_ARM\_ABS32}: una word che il piano 5 correggerà.} Esempio: il site \stc{0x2d4}, puntatore ad \stc{add_seven}.
+\begin{stpenum}
+  \item[(a)] \textbf{Allineata a 4}, perché verrà scritta come \stc{uint32_t}.
+  \item[(b)] \textbf{Dentro la sezione bersaglio}: \stc{site >= tgt_addr} (prima, così la sottrazione non va sotto zero) e 4 byte in \stc{[tgt_addr, tgt_addr + tgt_size)}. Senza, la correzione scriverebbe fuori dal programma.
+  \item[(c)] \textbf{Tra i byte copiati}, prima di \stc{bss_start}: nel BSS non c'è un valore originale da leggere, e verrebbe comunque azzerata.
+  \item[(d)] \textbf{Il valore originale si legge dal file}, perché lo slot non è ancora riempito: \stc{f + tgt_off + (site - tgt_addr)}, dopo aver controllato che la sezione stia nel file. A \stc{f + 0x1000 + 0x2d4} c'è \stc{0x2b5}.
+  \item[(e)] \textbf{Niente overflow}: \stc{word > 0xFFFFFFFF - slot_base} è rifiutato. Per lo slot~0 il limite è \stc{0xDFFFDFFF}: \stc{0xE0000000} non passa.
+  \item[(f)] \textbf{Nessun site due volte}, o la base verrebbe sommata due volte. I site sono al massimo $3072/4 = 768$: un bit ciascuno, 24 word, 96 byte di stack del kernel (\stc{abs_seen}). Posizione \stc{w = s / 4}, word \stc{w / 32}, bit \texttt{w \% 32}. Il punto (c) garantisce di non uscire dall'array; si azzera con un ciclo per il motivo di \stc{memset}. Confrontare ogni record con tutti gli altri sarebbe quadratico, lentissimo con un file rovinato pieno di record.
+\end{stpenum}
+\emph{Dove punta} la word non si controlla: per la traccia può puntare fuori dal programma.
+
+\stpfig[0.97\textwidth]{abs_seen_bitmap}{La mappa \texttt{abs\_seen}: i quattro site ABS32 di \texttt{thumb\_ptr} e l'esempio del site \texttt{0x400}.}
+
+\paragraph{3.8 \texttt{R\_ARM\_THM\_CALL} e \texttt{R\_ARM\_THM\_JUMP24}.} Non si correggono, si controlla che il site sia un'istruzione vera: (a) allineato a 2 (\stc{0x066} va bene); (b) i 4 byte dentro la sezione bersaglio \emph{e} dentro \stc{[0, code_end)}. Il controllo sulla sezione è stato aggiunto dopo: prima un file con \stc{sh_info} che puntava a \stc{.data} passava e finiva in un fault irrecuperabile (bug R7, caso 1c).
+
+\paragraph{3.9 Altro tipo.} Il ramo \stc{default} stampa e rifiuta. Con il controllo anticipato al 3.6 non ci si arriva più: resta come difesa.
+
+\subsubsection{Le 19 relocation di \texttt{thumb\_ptr}}\label{stp:diciannove}
+
+\begin{stptable}{@{}P{0.194}P{0.126}P{0.165}P{0.233}P{0.165}@{}}{I record di \texttt{.rel.text} (\texttt{readelf -r}). Tutti i simboli sono definiti in \texttt{.text}.}{rel19}
+Site & Info & Tipo & Simbolo (indice) & Dopo la copia \\
+\midrule
+\stc{0x000} & \stc{0000350a} & THM\_CALL & \stc{main} (53) & invariato \\
+\stc{0x004}, \stc{0x040} & \stc{00003b0a} & THM\_CALL & \stc{sys_exit} (59) & invariato \\
+\stc{0x018} & \stc{00003b1e} & THM\_JUMP24 & \stc{sys_exit} (59) & invariato \\
+\stc{0x044} & \stc{0000391e} & THM\_JUMP24 & \stc{task_exit} (57) & invariato \\
+\stc{0x066}, \stc{0x088}, \stc{0x0c2} & \stc{0000310a} & THM\_CALL & \stc{sys_write} (49) & invariato \\
+\stc{0x0b4} & \stc{00002f0a} & THM\_CALL & \stc{vformat} (47) & invariato \\
+\textbf{\stc{0x0e0}} & \stc{00001602} & \textbf{ABS32} & \stc{printf_out} (22) & \textbf{+ \stc{slot_base}} \\
+\stc{0x0e8}, \stc{0x0f2} & \stc{0000370a} & THM\_CALL & \stc{sys_uptime} (55) & invariato \\
+\stc{0x104}, \stc{0x10a} & \stc{0000330a} & THM\_CALL & \stc{task_tick_count} (51) & invariato \\
+\textbf{\stc{0x2b0}}, \textbf{\stc{0x2d8}} & \stc{00000102} & \textbf{ABS32} & \stc{.text} (1), che vale 0 & \textbf{+ \stc{slot_base}} \\
+\stc{0x2bc} & \stc{0000220a} & THM\_CALL & \stc{add_seven} (34) & invariato \\
+\stc{0x2ca} & \stc{0000280a} & THM\_CALL & \stc{printf} (40) & invariato \\
+\textbf{\stc{0x2d4}} & \stc{00002202} & \textbf{ABS32} & \stc{add_seven} (34) & \textbf{+ \stc{slot_base}} \\
+\end{stptable}
+
+Le quattro word ABS32 stanno nei \emph{literal pool}: word di dati in mezzo al codice, dove il compilatore mette gli indirizzi completi che le istruzioni caricano con \stc{ldr}. Nella tabella dei simboli li segnalano i marcatori \stc{$d} (a \stc{0x0e0}, \stc{0x2b0}, \stc{0x2d4}). Altri \stc{$d} segnano le stringhe (\stc{0x2dc}, \stc{0x2e4}) e la tabella di salto dello \stc{switch} di \stc{vformat} (\stc{0x1b2}), che contiene distanze e quindi non ha relocation.
+\begin{stptable}{@{}P{0.067}P{0.132}P{0.415}P{0.134}P{0.134}@{}}{Le quattro word, lette in QEMU con GDB prima e dopo \texttt{elf\_apply\_relocs}.}{abs4}
+Site & Nel file & Che cos'è & Slot 0 & Slot 1 \\
+\midrule
+\stc{0x0e0} & \stc{0x00000049} & puntatore a \stc{printf_out} (\stc{0x48} + bit Thumb), passato a \stc{vformat} & \stc{0x20002049} & \stc{0x20003049} \\
+\stc{0x2b0} & \stc{0x000002dc} & stringa \stc{"(null)"}, usata da \stc{vformat} & \stc{0x200022dc} & \stc{0x200032dc} \\
+\stc{0x2d4} & \stc{0x000002b5} & puntatore ad \stc{add_seven} (\stc{0x2b4} + bit Thumb) & \stc{0x200022b5} & \stc{0x200032b5} \\
+\stc{0x2d8} & \stc{0x000002e4} & stringa di formato del \stc{printf} di \stc{main} & \stc{0x200022e4} & \stc{0x200032e4} \\
+\end{stptable}
+\textbf{Senza correzione} punterebbero in FLASH, dove c'è il kernel: \stc{printf} chiamerebbe \stc{0x49}, codice del kernel eseguito senza privilegi, e il formato verrebbe letto da \stc{0x2e4}.
+
+\subsubsection{Che cosa viene rifiutato}
+
+Tutti i controlli dei passi 3.3--3.8 rifiutano con $-4$ (\stc{error: program cannot be loaded}); solo il tipo non ammesso stampa una riga in più. Al piano 3 arrivano due file rotti del test kit, ricavati da \stc{print_plain} cambiando il primo record di \stc{.rel.text} (la chiamata a \stc{main}, THM\_CALL, site 0):
+\begin{stpitem}
+  \item \stc{bad_rel_type} (test \stc{unsupported_reloc}): tipo 3; il 3.6 stampa \stc{loader: unsupported relocation type 3}. Poi \stc{print_plain} parte nello slot~0 con id~4. (Il test kit parla di una ABS32, ma il generatore cambia il primo record, qualunque sia.)
+  \item \stc{bad_reloc}: site spostato a \stc{0x2f8}, la fine di \stc{.text}: lo ferma il 3.8 (b) (riga 299 di \stc{reloc.c}, verificato con GDB); una ABS32 la fermerebbe il 3.7 (b).
+\end{stpitem}
+\stc{truncated_elf} è già fermato dal piano 2. I commenti di \stc{reloc.c} lo attribuiscono al 3.3 e \stc{bad_reloc} al 3.7: vale il comportamento verificato, descritto qui.
+
+\subsection{La rete di sicurezza: \texttt{plan\_inside\_limits}}\label{stp:rete}
+
+Prima di scrivere, la SVC 13 (\stc{syscall.c:468-471}, chiamata alla 507) ricontrolla da sé: byte da leggere nel file (\stc{copy_size <= size - file_off}), byte da scrivere nei 3072 (\stc{copy_size} e \stc{bss_end} $\le$ \stc{PROGRAM_MAX}), \stc{bss_start <= bss_end}. Evita che un errore del piano 2 diventi una scrittura fuori dallo slot. È \emph{opzionale}, perché oggi il piano 2 garantisce già tutto; i piani 2 e 3 invece sono obbligatori.
+
+\begin{stpver}[In QEMU]
+Con un kernel di prova che falsifica il piano (\stc{copy_size} 5000; \stc{file_off} \stc{0xFFFFFF00}, che va in overflow; \stc{bss_start} \stc{0x400} $>$ \stc{bss_end} \stc{0x100}) GDB si ferma tre volte sul \stc{return -4} della riga 508, la shell stampa tre volte l'errore e poi \stc{print_plain} parte nello slot~0 con id~4.
+\end{stpver}
+
+\subsection{Piano 4: copia e BSS}\label{stp:piano4}
+
+Oltre la linea di non ritorno (righe 511--516): copia \stc{copy_size} byte da \stc{f + file_off} all'inizio dello slot (per \stc{thumb_ptr} \stc{0x400}: \stc{0x310} di \stc{.text} e \stc{0xF0} di zeri), poi azzera da \stc{bss_start} a \stc{bss_end}. Il C promette globali a zero, ma nel file non hanno byte e lo slot contiene i resti del programma precedente. Si azzera solo il BSS, come chiede la traccia; per i nove programmi è vuoto. Poi viene il piano 5.
+
+\subsection{Piano 5: la correzione degli indirizzi}\label{stp:piano5}
+
+\stc{elf_apply_relocs} (\stc{reloc.c:321-399}) parte quando i controlli sono passati e il programma è copiato: non controlla niente, non può fallire, è \stc{void}.
+
+\paragraph{5.1 Lo stesso giro del controllo.} Stesse sezioni REL e stessa regola del 3.4, qui obbligatoria: le relocation del debug hanno site riferiti alle sezioni di debug (in \stc{.rel.debug_line} ci sono ABS32 a \stc{0x35}, nemmeno allineati) e applicarle rovinerebbe il codice nello slot.
+
+\paragraph{5.2 Ogni ABS32.}
+\begin{lstlisting}[style=stpc]
+uint32_t *word = (uint32_t *) (uintptr_t) ( slot_base + site );
+                                            /* 0x200022d4 */
+*word += slot_base;                         /* 0x2b5 -> 0x200022b5 */
+\end{lstlisting}
+Il site è già l'offset nello slot, perché il programma è linkato a~0. Il passaggio da \stc{uintptr_t} è il modo corretto di trasformare un intero in un puntatore. L'accesso è allineato: site multiplo di 4 e base multipla di 4096. Si scrive in RAM, sulla copia del piano 4: la FLASH non si tocca mai. Il bit~0 resta 1.
+
+\stpfig[0.93\textwidth]{abs32_prima_dopo}{La word ABS32 al site \texttt{0x2d4} nel file, nello slot dopo la copia e dopo la relocation, negli slot 0 e 1.}
+
+\paragraph{5.3 I salti Thumb non cambiano.} \texttt{bl} a \stc{0x2bc} (\stc{f7ff fffa}) contiene una distanza, $-12$ rispetto al \texttt{pc}, che in Thumb vale l'indirizzo dell'istruzione + 4. A base 0: $\texttt{0x2bc} + 4 - 12 = \texttt{0x2b4}$; nello slot~0: $\texttt{0x200022bc} + 4 - 12 = \texttt{0x200022b4}$, dove ora c'è \stc{add_seven}. Vale anche per \texttt{b.w}, un salto senza ritorno.
+
+\stpfig[0.93\textwidth]{bl_relativo}{Il salto \texttt{bl add\_seven}: stessa distanza, stessi byte, in qualunque slot.}
+
+\paragraph{Come può il kernel scrivere nel codice?} I literal pool stanno in \stc{.text}, che per \stpwx{} il programma non può scrivere. Ma scrive il kernel, privilegiato, prima che il programma parta: in quel momento la MPU è impostata per chi ha chiamato la SVC 13 e lo slot nuovo non è coperto da nessuna regione, quindi vale la mappa di default (\stc{PRIVDEFENA}).
+
+\subsection{Piano 6: la creazione del task}\label{stp:piano6}
+
+La SVC 13 chiama \stc{task_program_create(slot, name, slot_base + entry, slot_base + 4096, LOADER_EXECUTABLE)}: per \stc{thumb_ptr} nello slot~0 \stc{entry} = \stc{0x20002001}, \stc{stack_top} = \stc{0x20003000}, \stc{executable} = 1 (dettagli in \stpsez{creazione}). Il task si crea per ultimo: farlo prima dei controlli consumerebbe un id (il programma dopo avrebbe 8 invece di 4) e lascerebbe un task pronto con lo slot da scrivere. Un $-1$ diventerebbe $-4$, ma non succede mai.
+
+Subito dopo, \stc{task_program_set_code_size(slot, plan.code_end)} scrive \stc{code_size} nel TCB del \emph{nuovo} task (\stc{tcb_current} durante la SVC è il chiamante). Deve venire dopo la creazione, che lo rimette a~0. È sicuro: la SVC ha priorità \stc{0x80} e PendSV \stc{0xE0}, quindi il programma non può partire prima di questa riga.
+
+\subsection{Perché due giri, e in quale ordine escono gli errori}\label{stp:ordine}
+
+\textbf{Controllare e correggere nello stesso ciclo} violerebbe R9: un errore al record 15 arriverebbe con lo slot già modificato dai record 1--14. Far restituire al piano 3 la lista dei site richiederebbe un buffer fisso per 768 word, perché nel kernel non c'è allocazione dinamica; rileggere il file dalla FLASH costa poco.
+
+\textbf{L'ordine degli errori} è quello dei passi: nome ($-1$), immagine ($-1$), ricerca ($-2$), slot ($-3$), file ($-4$). La traccia non lo fissa: un altro sarebbe lecito, purché documentato. Con quattro slot occupati si ottiene $-3$ anche se il file è rotto. $-1$ e $-4$ stampano lo stesso messaggio: la differenza serve a noi e ai test per capire chi ha detto no.
+
+\subsection{\texttt{thumb\_ptr} dall'inizio alla fine}\label{stp:finale}
+
+\stpfig[0.93\textwidth]{slot_layout}{Lo slot~0 con \texttt{thumb\_ptr} caricato: contenuto e sottoregioni MPU. Il frame iniziale di 64 byte è a \texttt{0x20002FC0}.}
+
+\begin{lstlisting}[style=stpout,caption={add\_seven e main di thumb\_ptr con i due literal pool (arm-none-eabi-objdump -d)}]
+000002b4 <add_seven>:                      000002b8 <main>:
+ 2b4: 3007       adds r0, #7                2b8: b508       push  {r3, lr}
+ 2b6: 4770       bx   lr                    2ba: 2023       movs  r0, #35
+                                            2bc: f7ff fffa  bl    2b4 <add_seven>
+                                            2c0: 4904       ldr   r1, [pc, #16]   @ 2d4
+                                            2c2: 4602       mov   r2, r0
+                                            2c4: f001 0101  and.w r1, r1, #1
+                                            2c8: 4803       ldr   r0, [pc, #12]   @ 2d8
+                                            2ca: f7ff fee7  bl    9c <printf>
+ 2d4: 000002b5   .word  (add_seven)         2ce: 2000       movs  r0, #0
+ 2d8: 000002e4   .word  (formato)           2d0: bd08       pop   {r3, pc}
+\end{lstlisting}
+Nella riga stampata si vedono i due tipi di relocation: \stc{result=42} viene da un \stc{bl add_seven} relativo, che funziona senza correzioni; \stc{thumb=1} viene dal bit~0 della word a \stc{0x2d4}, una ABS32 corretta. La stringa si stampa perché sono state corrette anche le word a \stc{0x2d8} e \stc{0x0e0}. Con \stc{-O2} il compilatore vede che \stc{operation} non cambia mai e ne mette il valore nel literal pool: per questo \stc{.data} è vuota.
+
+\needspace{15\baselineskip}
+\begin{lstlisting}[style=stpout,caption={Lo stesso thumb\_ptr nello slot 1, lanciato da un altro programma: la prova che la relocation funziona fuori dallo slot 0}]
+scratch> run nonzero_slot
+loader: nonzero_slot slot=0 base=0x20002000 id=4
+nonzero_slot: starting thumb_ptr
+loader: thumb_ptr slot=1 base=0x20003000 id=5
+thumb_function_pointer: thumb=1 result=42
+program thumb_ptr exited
+nonzero_slot: child status=0
+program nonzero_slot exited
+scratch>
+\end{lstlisting}
+% =====================================================================
+\section{La MPU e la protezione W\textasciicircum X}\label{stp:mpu}
+% =====================================================================
+
+Il requisito B2 vuole che dentro lo slot nessun byte sia insieme scrivibile ed eseguibile (\emph{Write XOR Execute}). È il lavoro di Giulio (parte D) in \stc{kernel/mpu.c}, \stc{mpu.h}, \stc{task.c} e \stc{task.h}.
+
+Nella base c'erano due regioni: la~0 su tutta la FLASH e la~1 sulla partizione del task che gira. Con \stc{executable} = 1 la regione~1 avrebbe reso l'intero slot leggibile, scrivibile ed eseguibile: né \stc{wx_write_code} né \stc{wx_exec_data} sarebbero stati fermati. Ora codice e costanti sono R-X (\stc{XN} = 0), dati, BSS e stack RW (\stc{XN} = 1), e tutto il resto della RAM non è coperto da nessuna regione: ogni accesso è un MemManage.
+
+\subsection{Come funziona la MPU del Cortex-M3}\label{stp:hwmpu}
+
+\begin{stpenum}
+  \item \textbf{Una regione è una regola, non memoria.} La MPU è un blocco sul bus tra CPU e memoria, con 8 regioni (numero leggibile in \stc{MPU->TYPE}).
+  \item \textbf{Controlla ogni accesso in parallelo}, senza software. Un accesso vietato, o di codice non privilegiato fuori da ogni regione, viene bloccato prima di arrivare alla memoria e solleva MemManage.
+  \item \textbf{La geometria è rigida}: dimensione potenza di 2, da 32 byte a 4~GiB, pari a $2^{\texttt{SIZE}+1}$; base multipla della dimensione (i 5 bit bassi di \stc{RBAR} contengono \stc{VALID} e \stc{REGION}).
+  \item \textbf{Se due regioni si sovrappongono vince il numero più alto.}
+  \item \textbf{Sottoregioni}: una regione di almeno 256 byte è divisa in 8 parti uguali; su uno slot, 512 byte l'una. Il campo \stc{SRD} (\emph{SubRegion Disable}, bit 15:8 di \stc{RASR}) le spegne una per una: 0 = attiva, 1 = spenta.
+  \item \textbf{\stc{PRIVDEFENA}}: per il codice privilegiato, dove nessuna regione è attiva vale la mappa di default. Ma dove una regione \emph{è} attiva i suoi permessi valgono \emph{anche per il kernel}. Solo il codice non privilegiato (\stc{CONTROL.nPRIV} = 1) è confinato alle regioni.
+\end{stpenum}
+
+\begin{stptable}{@{}llll@{}}{I valori di \texttt{AP} (bit 26:24 di \texttt{RASR}; costanti di \texttt{include/cmsdk.h}). L'esecuzione dipende solo da \texttt{XN}, bit 28.}{ap}
+AP & Kernel & Task & Costante \\
+\midrule
+\texttt{001} & lettura/scrittura & nessun accesso & \stc{MPU_AP_PRIV_RW_USER_NONE} \\
+\texttt{010} & lettura/scrittura & sola lettura & \stc{MPU_AP_PRIV_RW_USER_RO} (nostra) \\
+\texttt{011} & lettura/scrittura & lettura/scrittura & \stc{MPU_AP_FULL_RW} \\
+\texttt{110} & sola lettura & sola lettura & \stc{MPU_AP_RO} \\
+\end{stptable}
+La macro \stc{MPU_RASR_SIZE(n)}, cioè \stc{((n) - 1) << 1}, riceve direttamente $n = \log_2(\text{dimensione})$: 12 per 4~KiB, 22 per 4~MiB.
+
+\subsection{Le regioni a ogni cambio di task}\label{stp:finestra}
+
+Quattro regioni sempre aperte permetterebbero a un programma di toccare gli slot degli altri: il kernel usa invece una \emph{finestra mobile}, spostata da \stc{task_switch_context} sul task che sta per girare.
+\begin{stptable}{@{}P{0.25}P{0.26}P{0.43}@{}}{Le regioni quando gira ciascun task. Le regioni 3--7 restano spente.}{regioni}
+Area & Regioni & Permessi del task \\
+\midrule
+FLASH \stc{0x00000000}--\stc{0x003FFFFF} & regione~0, fissa & lettura ed esecuzione (AP \texttt{110}, XN 0) \\
+partizione di shell o idle & regione~1 quando gira quel task; regione~2 spenta & lettura e scrittura (AP \texttt{011}, XN 1) \\
+slot dei programmi & regioni~1 e 2, solo sullo slot di chi gira & sottoregioni $0\ldots n-1$: lettura ed esecuzione; $n\ldots 7$: lettura e scrittura \\
+RAM del kernel, da \stc{0x20006000} & nessuna & nessun accesso; il kernel la usa grazie a \stc{PRIVDEFENA} \\
+\end{stptable}
+
+Dentro lo slot la \textbf{regione~1} è lo sfondo: tutti i 4~KiB, RW, \stc{XN} = 1. La \textbf{regione~2} copre gli stessi 4~KiB, ma con attive solo le prime $n = \lceil \texttt{code\_size}/512 \rceil$ sottoregioni: il task le legge e le esegue, non le scrive. Dove la 2 è attiva vince lei. Con i numeri scambiati vincerebbe lo sfondo e niente sarebbe eseguibile.
+
+\stpfig[0.93\textwidth]{mpu_regioni}{Le regioni MPU mentre \texttt{thumb\_ptr} gira nello slot~0: valori dei registri letti in QEMU e permessi risultanti.}
+
+Per \stc{thumb_ptr} \stc{code_size} = \stc{0x310} = 784, quindi $n = 2$: codice in \stc{0x20002000}--\stc{0x200023FF}, dati e stack in \stc{0x20002400}--\stc{0x20002FFF}. Nei nove programmi il codice va da 752 a 872 byte e $n$ vale sempre 2.
+
+\subsection{Il codice: \texttt{mpu.c} (righe 18--99)}\label{stp:mpuc}
+
+\begin{stpdesc}
+  \item[\stc{mpu_init} (dato).] Chiamata una volta da \stc{main()}: regione~0 sulla FLASH, poi accende la MPU (\stc{MPU_CTRL_ENABLE | MPU_CTRL_PRIVDEFENA}, \stc{CTRL} = 5).
+  \item[\stc{mpu_disable_region} (nuova).] Sceglie la regione con \stc{MPU->RNR} e azzera \stc{RASR}. Spegne la regione~2 quando si passa a shell o idle, che altrimenti erediterebbero l'accesso al codice del programma precedente.
+  \item[\stc{mpu_set_task_region} (aggiornata).] Per shell, idle e il primo task: regione~1 sulla partizione, regione~2 spenta. \stc{__builtin_ctz} conta gli zeri finali: su una potenza di 2 è il logaritmo ($4096 \rightarrow 12$).
+  \item[\stc{mpu_set_program_regions} (nuova).] Il cuore di \stpwx:
+\end{stpdesc}
+\begin{stpenum}
+  \item regione~1 su tutto lo slot: AP \texttt{011}, \stc{XN}, \stc{S} e \stc{C} (attributi della SRAM). Con \stc{VALID} = 1 la regione si sceglie in \stc{RBAR}, senza \stc{RNR};
+  \item difese: con \stc{code_size} 0 o $\ge$ \stc{slot_size}, o con $n$ fuori da 1--7, la regione~2 resta spenta e niente è eseguibile. Si evita anche l'overflow della somma del passo 3, e $n \le 7$ lascia sempre scrivibile l'ultima sottoregione, dove parte lo stack;
+  \item \stc{n = (code_size + 511) / 512}, la divisione per eccesso ($756 \rightarrow 2$, $1024 \rightarrow 2$);
+  \item \stc{srd_mask = ~((1u << n) - 1u) & 0xFFu}: bit $0\ldots n-1$ a 0 (attive), gli altri a 1. Con $n = 2$: \stc{0x03}, negato \stc{0xFC}, spostato \stc{0xFC00}. L'\stc{& 0xFFu} è indispensabile: senza, i 24 bit alti a~1 sporcherebbero i bit 31:16 di \stc{RASR}, compreso \stc{XN}, e nemmeno il codice sarebbe eseguibile;
+  \item regione~2: stesso slot, AP \texttt{010}, \stc{XN} = 0, \stc{SRD} = \stc{srd_mask};
+  \item barriere: \stc{dsb} aspetta che le scritture nei registri siano finite, \stc{isb} svuota la pipeline, così le istruzioni dopo usano le regole nuove; \stc{"memory"} impedisce al compilatore di spostare accessi oltre la barriera.
+\end{stpenum}
+
+\stpfig[0.93\textwidth]{mpu_rasr_bit}{Il registro \texttt{RASR} bit per bit per le tre regioni di \texttt{thumb\_ptr} nello slot~0. Con $n = 1$ la regione~2 varrebbe \texttt{0x0206FE17}.}
+
+\begin{stpatt}[Perché AP \texttt{010} e non \texttt{110}]
+Per il task sono uguali: sola lettura. Cambia per il kernel. Durante una system call la MPU resta quella del chiamante, e per la traccia (6.5) la partizione è tutto lo slot, codice compreso: il buffer della SVC 12 può stare nel codice, per esempio in un array \stc{const}. Con \texttt{110} la scrittura del kernel darebbe un MemManage in handler mode, irrecuperabile (bug R1, \stpsez{r1}). Con \texttt{010} il kernel scrive e il programma no; \stpwx{} resta valido, perché l'esecuzione dipende solo da \stc{XN}.
+\end{stpatt}
+
+\subsection{Il collegamento con lo scheduler}\label{stp:mpusched}
+
+\begin{lstlisting}[style=stpc,caption={La scelta delle regioni in task\_switch\_context (kernel/task.c:446-463).}]
+if ( next->executable && next->code_size > 0 )
+    mpu_set_program_regions( next->part_start,
+                             next->part_end - next->part_start,
+                             next->code_size );
+else    /* shell, idle: una regione unica non e' mai eseguibile */
+    mpu_set_task_region( next->part_start,
+                         next->part_end - next->part_start, 0 );
+\end{lstlisting}
+\begin{stpitem}
+  \item \textbf{\stc{code_size}} è un campo nuovo di \stc{struct tcb}, aggiunto \emph{in fondo}: \stc{sp} deve restare all'offset~0, perché \stc{PendSV_Handler} lo usa in assembly. Ogni slot ha il suo TCB (\stc{tasks[1..4]}), quindi programmi diversi non si confondono.
+  \item \textbf{Viene azzerato in tre punti}: \stc{task_configure_shell}, \stc{task_program_create}, \stc{complete_program}. I TCB sono statici e riusati: così un programma non eredita il valore del precedente. Lo scrive \stc{task_program_set_code_size} (472--480), che controlla l'indice dello slot.
+  \item \textbf{Il ramo \stc{else} passa sempre 0}: un programma rimasto per errore senza \stc{code_size} va in MemManage alla prima istruzione, invece di girare con uno slot RWX.
+\end{stpitem}
+
+\subsection{Il confine dei 512 byte}\label{stp:confine}
+
+Se \stc{.data} cominciasse nella sottoregione in cui finisce il codice, i dati sarebbero eseguibili e non scrivibili, oppure il codice scrivibile. Servono due metà, sempre insieme: \stc{. = ALIGN(512)} in \stc{prog.ld} (al massimo 511 byte per programma) e il rifiuto in \stc{elf_check_sections}. Il controllo senza l'allineamento rifiuterebbe tutti i programmi validi; l'allineamento senza il controllo lascerebbe passare file costruiti diversamente. La traccia non impone 512: è una scelta del gruppo.
+
+In \stc{wx_exec_data} il codice finisce a \stc{0x2FC} (764, $n = 2$, codice fino a \stc{0x3FF}) e \stc{.data}, che contiene le istruzioni su cui il programma prova a saltare, sta a \stc{0x400}: dati non eseguibili.
+
+\subsection{Quando un programma sgarra}\label{stp:sgarra}
+
+\begin{stptable}{@{}P{0.146}P{0.311}P{0.223}P{0.233}@{}}{I tre test della protezione. Il fault è recuperabile: la shell torna al prompt e lo slot si riusa.}{sgarra}
+Programma & Che cosa fa & Chi lo ferma & Riga stampata \\
+\midrule
+\stc{kernel_store} & scrive \stc{0x12345678} a \stc{0x20000000}, nella partizione della shell & nessuna regione copre l'indirizzo & \stc{CFSR=0x82 address=0x20000000} \\
+\stc{wx_write_code} & scrive un \stc{nop} (\stc{0xbf00}) sopra il proprio \stc{main} & regione~2: sola lettura & \stc{CFSR=0x82 address=0x200022b4} \\
+\stc{wx_exec_data} & salta su un \stc{bx lr} scritto in un array di \stc{.data} & regione~1: \stc{XN} & \stc{CFSR=0x1} \\
+\end{stptable}
+\stc{0x82} = \stc{DACCVIOL} (bit~1, accesso ai dati) + \stc{MMARVALID} (bit~7: \stc{MMFAR} è valido, quindi l'indirizzo viene stampato). \stc{0x1} = \stc{IACCVIOL} (bit~0, prelievo di un'istruzione), per cui l'hardware non fornisce l'indirizzo.
+
+\begin{stpver}[I registri letti in QEMU]
+Con GDB, dopo le scritture in \stc{mpu.c}: regione~0 \stc{RBAR} \stc{0x00000000}, \stc{RASR} \stc{0x0602002B}, \stc{CTRL} \stc{0x5}; con la shell \stc{0x20000001} e \stc{0x13060017}, regione~2 con \stc{RASR} 0; con \stc{thumb_ptr} regione~1 \stc{0x20002001} e \stc{0x13060017}, regione~2 \stc{0x20002002} e \stc{0x0206FC17}. In lettura \stc{RBAR} mostra il numero della regione, non \stc{VALID} (che si scrive: \stc{0x00000010}, \stc{0x20000011}). In \stc{shell_main}, non privilegiata, GDB non riesce a leggere \stc{0xE000ED9C}: i registri di sistema sono protetti.
+\end{stpver}
+% =====================================================================
+\section{La vita di un programma (codice dato)}\label{stp:vita}
+% =====================================================================
+
+Creazione, attesa, fine, recupero dai fault e riuso degli slot sono codice del corso (\stc{kernel/task.c}, \stc{faults.c}, \stc{fault_entry.s}), da non riscrivere. Noi lo tocchiamo in due punti: la SVC 13 chiama \stc{task_program_create} e \stc{task_program_set_code_size}, e le sole righe aggiunte dentro sono quelle di \stc{code_size}.
+
+\subsection{Gli stati}
+
+\stpfig[0.93\textwidth]{ciclo_vita_task}{Gli stati di un programma caricato e le transizioni, numerate nell'ordine in cui avvengono.}
+
+\stc{TASK_UNUSED}: slot libero. \stc{TASK_READY}: aspetta il turno. \stc{TASK_RUNNING}: ha la CPU. \stc{TASK_BLOCKED}: aspetta un tick (\stc{task_delay}, \stc{task_delay_until}). \stc{TASK_WAITING}: aspetta la fine di un programma (SVC 14). \stc{TASK_FINISHED}: un task \emph{statico} ha chiamato \stc{exit}. Alla fine normale lo slot torna UNUSED con stato~0, dopo un fault recuperabile con stato~$-2$.
+
+\subsection{La creazione, il frame iniziale, l'id}\label{stp:creazione}
+
+\stc{task_program_create} (\stc{task.c:310-352}) controlla che lo slot sia libero, \stc{entry} non sia 0 e \stc{stack_top} sia la fine dello slot; copia il nome (15 caratteri, in \stc{program_names}); calcola l'id; riempie il TCB (partizione \stc{[base, base + 4096)}; \stc{data_start} = \stc{data_end} = \stc{base}: niente da copiare, l'ha già fatto il loader); prepara lo stack, mette il task READY e stampa \stc{loader: thumb_ptr slot=0 base=0x20002000 id=4}.
+
+\stpfig[0.86\textwidth]{frame_iniziale}{Lo stack iniziale di \texttt{thumb\_ptr} nello slot~0, costruito da \texttt{task\_init\_stack} e letto in QEMU.}
+
+\textbf{Il frame iniziale} (64 byte, da \stc{0x20002FC0}) imita un task appena sospeso da PendSV, così il primo avvio è una ripresa qualunque. Otto word le ripristina l'hardware: \texttt{r0}--\texttt{r3} e \texttt{r12} a zero, \texttt{lr} = \stc{task_exit}, \texttt{pc} = \stc{entry & ~1} (\stc{0x20002000}, cioè \stc{_start}), \texttt{xPSR} = \stc{0x01000000} (solo il bit~T: il Cortex-M3 esegue solo Thumb). Le altre otto, \texttt{r4}--\texttt{r11}, le gestisce PendSV e il loro valore non conta. Per i programmi caricati quel \texttt{lr} non si usa mai: ci pensa \stc{_start}.
+
+\stpfig[0.93\textwidth]{id_generazioni}{Come è fatto l'id di un programma, con gli esempi della demo e dei test.}
+
+\textbf{L'id} è \stc{(generation << 2) | slot}. La \emph{generation}, 28 bit per slot, aumenta a ogni programma creato lì e salta lo 0, quindi nessun id vale 0. Lo slot si riusa, l'id no: chi aspetta un programma già finito non lo confonde con quello nuovo nello stesso slot. Gli id compaiono nell'uscita attesa dai test (dopo \stc{kernel_store} il programma successivo deve avere id~8); un rifiuto della SVC 13 non ne consuma.
+
+\subsection{Turni e cambi di task}\label{stp:turni}
+
+SysTick conta i tick da 10~ms e dopo \stc{QUANTUM} = 5 rende pendente PendSV; un task può anche cedere la CPU da sé (\stc{task_yield}, ritardi, attesa, uscita). PendSV ha la priorità più bassa: salva \texttt{r4}--\texttt{r11}, chiama \stc{task_switch_context} (416--418) per scegliere il prossimo READY e riprogrammare la MPU, ripristina il nuovo. Se nessuno è READY gira idle. Il primo task parte invece dal ritorno di \texttt{svc \#5}: \stc{task_start_first} punta PSP al frame della shell, imposta \stc{CONTROL.nPRIV} = 1 e restituisce \stc{0xFFFFFFFD}.
+
+\subsection{L'attesa e la fine}\label{stp:attesa}
+
+\stc{task_wait_program(id, saved_result)} (354--414) distingue tre casi:
+\begin{stpitem}
+  \item \textbf{id senza senso} (0, il proprio, slot inesistente): $-1$;
+  \item \textbf{programma vivo}: il chiamante diventa WAITING e ricorda \stc{wait_id} e \stc{wait_result}, cioè dove scrivere il risultato. Lo 0 restituito dalla funzione non lo vedrà mai;
+  \item \textbf{programma già finito}: se \stc{completed_id[slot]} è quell'id, restituisce \stc{completed_status[slot]}; un id vecchio o mai esistito dà $-1$.
+\end{stpitem}
+Quando il programma finisce, \stc{complete_program} registra id e stato, rimette lo slot UNUSED con \stc{code_size} 0, scrive lo stato \emph{direttamente nell'\texttt{r0} salvato} di chi aspetta e lo rimette READY. È così che una system call può restituire un valore deciso più tardi da un altro task.
+
+\textbf{La fine normale} è un \stc{return} da \stc{main} (\stc{normal_return}, che fa \stc{return 23}) o un \stc{sys_exit()} esplicito (\stc{explicit_exit}). In entrambi i casi la SVC 4 chiama \stc{task_finish_current}, che stampa \stc{program <nome> exited} e chiama \stc{complete_program(0)}. \stc{sys_exit} non ha argomenti: il 23 non arriva a nessuno, chi aspetta riceve sempre 0.
+
+\subsection{I fault}\label{stp:fault}
+
+\stpfig[0.88\textwidth]{fault_dispatch}{Come \texttt{fault\_dispatch} decide se un fault è recuperabile.}
+
+I quattro handler (\stc{MemManage}, \stc{BusFault}, \stc{UsageFault}, \stc{HardFault}), generati da una macro di \stc{fault_entry.s}, passano a \stc{fault_dispatch} (\stc{faults.c:26-55}) il tipo (1--4) e \stc{EXC_RETURN}.
+\begin{stpitem}
+  \item \textbf{Recuperabile} se tutte e tre: il fault è avvenuto in un task, non nel kernel (bit~2 di \stc{EXC_RETURN}); il salvataggio dello stack non ha avuto errori (\stc{MSTKERR}, \stc{MUNSTKERR} e gli analoghi del BusFault), altrimenti il frame non è affidabile; il task è un programma caricato. Stampa \stc{<tipo> in loaded program: CFSR=0x...}, più \stc{address=} se \stc{MMARVALID}; azzera \stc{CFSR} riscrivendo il valore letto (i bit si cancellano scrivendo 1); \stc{task_fault_current} stampa \stc{program <nome> faulted} e chiama \stc{complete_program(-2)}.
+  \item \textbf{Irrecuperabile} in ogni altro caso: \stc{<tipo>: unrecoverable CFSR=0x... HFSR=0x...} e \stc{halt()}. Bisogna riavviare QEMU.
+\end{stpitem}
+
+Oltre ai tre fault recuperabili della \stptab{sgarra}, due irrecuperabili sono stati visti prima delle correzioni (\stpsez{revisione}): il kernel che scrive in una regione che glielo vieta (bug R1), \stc{MemManage: unrecoverable CFSR=0x82 HFSR=0x0}, un fault in handler mode; un programma partito con indirizzi non corretti (R7, caso 1c), \stc{CFSR=0x92} = \stc{MMARVALID} + \stc{MSTKERR} (\stc{0x10}) + \stc{DACCVIOL}: la MPU blocca l'hardware mentre salva il frame. Il loader deve rifiutare questi file \emph{prima} di farli partire.
+
+\subsection{Il riuso degli slot}\label{stp:riuso}
+
+Il prossimo \stc{run} riusa lo slot libero con la generation successiva. Lo slot non viene ripulito: si copia sopra e si azzera solo il BSS. Nella demo lo slot~0 è usato sette volte, con id da 4 a 28.
+
+\begin{stpver}[Il ciclo di vita in QEMU]
+Frame a \stc{0x20002FC0}: \texttt{lr} = \stc{0x00002D97} (\stc{task_exit} a \stc{0x2D96} nel kernel, più il bit Thumb), \texttt{pc} = \stc{0x20002000}, \texttt{xPSR} = \stc{0x01000000}; \stc{task_program_create} restituisce 4. In \stc{kernel_store} e \stc{wx_write_code} il programma successivo riusa lo slot~0 con id~8.
+\end{stpver}
+% =====================================================================
+\section{I test}\label{stp:test}
+% =====================================================================
+
+\subsection{Il test kit}\label{stp:testkit}
+
+È in \stc{project-base/test-kit/}, nella versione aggiornata: \stc{run_tests.py} (il runner), \stc{suites/small.json} e \stc{big.json} (10 e 14 test), \stc{small/programs/} e \stc{big/programs/} (7 + 2 sorgenti), un \stc{generate_fixtures.py} per suite (file rotti e immagine), \stc{small/expected/} e \stc{big/expected/} (comandi e uscita attesa).
+
+\stpfig[0.93\textwidth]{test_kit_flusso}{Che cosa succede con \texttt{make test-big}, con i valori del build verificato.}
+
+\begin{stpitem}
+  \item \textbf{Il runner} avvia un QEMU nuovo per ogni test, aspetta \stc{scratch> }, invia un comando alla volta e confronta \emph{tutta} l'uscita, carattere per carattere. Normalizza solo \texttt{\textbackslash r\textbackslash n} in \texttt{\textbackslash n}. I segnaposto come \stc{<CODE_ADDRESS>} accettano 8 cifre esadecimali in un intervallo, eventualmente solo pari. Tempi: 5~s per il prompt, 5~s per i comandi di un test, 90~s per la suite.
+  \item \textbf{Quindi}: nessuna stampa di debug (una riga in più fa fallire tutto), messaggi esatti, niente che dipenda dai tempi.
+  \item \textbf{I target} (\stc{Makefile:132-150}): \stc{make test-small} e \stc{make test-big} compilano, fanno generare al test kit la \emph{sua} immagine in \stc{build/test-kit/<suite>/fs.img} e lanciano la suite; \stc{make test} le esegue entrambe e non usa \stc{build/fs.img}; \stc{make test-list} elenca i test (serve solo Python).
+  \item \textbf{I file rotti}: il generatore big parte dal primo programma, che deve essere \stc{print_plain}, e in ogni copia mette un solo errore. Il generatore small crea quattro file SFT1 di 44--48 byte e copia i nostri ELF così come sono (estensione \stc{.sft}): i sette validi vengono caricati come ELF, i quattro rotti si fermano al passo 2a. Per questo la suite small passa anche con il loader big.
+\end{stpitem}
+
+\stpfig[0.97\textwidth]{fixture_controlli}{I controlli del loader in ordine e il punto in cui si fermano i file rotti del test kit.}
+
+\begin{stptable}{@{}P{0.22}P{0.45}P{0.27}@{}}{I 14 test della suite big. Il punto in cui si fermano i file rotti è verificato con GDB, con un breakpoint su ogni \texttt{return -4}.}{test}
+Test & Che cosa verifica & Parti coinvolte; dove si ferma \\
+\midrule
+\stc{nonzero_slot_relocation} & un programma avvia \stc{thumb_ptr} nello slot~1 (id~5) e riceve 0 dalla SVC 14 & piani 1--6, base diversa da \stc{0x20002000} \\
+\stc{global_state} & copia, BSS, dati, costanti: \stc{global=37 bss=0 table=16 sum=53} & piani 1--6 \\
+\stc{thumb_ptr} & puntatore a funzione corretto, con il bit~0 a~1 & piani 1--6 \\
+\stc{normal_return}, \stc{explicit_exit} & fine con \stc{return} e con \stc{sys_exit} & piani 1--6, codice dato \\
+\stc{kernel_store} & scrittura nella RAM della shell, poi un programma con id~8 & MPU, codice dato \\
+\stc{bad_magic} & byte 0--3 = \stc{"BAD!"} & passo 2b (\stc{elf.c:65}) \\
+\stc{bad_header} & classe ELF 2 (64 bit) & passo 2c (\stc{elf.c:84}) \\
+\stc{too_large} & \stc{p_memsz} = 3073 & passo 5c (\stc{elf.c:294}) \\
+\stc{bad_reloc} & site spostato a \stc{0x2F8} & passo 3.8 (\stc{reloc.c:299}) \\
+\stc{unsupported_reloc} & tipo di relocation 3, con la riga richiesta & passo 3.6 (\stc{reloc.c:174}) \\
+\stc{truncated_elf} & file tagliato a 5119 byte & passo 4b (\stc{elf.c:200}) \\
+\stc{wx_write_code} & scrittura nel proprio codice, poi \stc{print_plain} con id~8 & MPU, regione~2 \\
+\stc{wx_exec_data} & salto nei propri dati, poi \stc{print_plain} con id~8 & MPU, regione~1 \\
+\end{stptable}
+Dopo il comando sbagliato, i quattro test comuni dei file rotti lanciano \stc{help} (la shell è viva); \stc{unsupported_reloc} e \stc{truncated_elf} lanciano \stc{print_plain}, che deve avere slot~0 e id~4: il rifiuto non ha toccato né slot né generation.
+
+\begin{stpver}[Risultato]
+\stc{make test}: \stc{SUMMARY suite=small passed=10 failed=0 total=10} e \stc{SUMMARY suite=big passed=14 failed=0 total=14}. Rilanciato il 28/12/2026 su \texttt{main} con lo stesso esito, insieme ai 16 test dell'host tool.
+\end{stpver}
+
+\subsection{Le prove del gruppo}\label{stp:prove}
+
+\paragraph{Controllo dell'ELF sul PC (Gianluigi).} \stc{elf.c} ed \stc{elf_sections.c} non usano niente del kernel: si compilano con il \stc{gcc} del PC insieme a \stc{elf_steps.c}, tenuto fuori dalla repo.
+\begin{lstlisting}[style=stpsh]
+make programs
+gcc -std=gnu17 -Wall -Wextra -I. kernel/elf.c kernel/elf_sections.c \
+    ~/elf_steps.c -o /tmp/elf_steps
+/tmp/elf_steps -s 7 build/programs/print_plain.elf build/programs/*.elf
+\end{lstlisting}
+Prova gli helper (8 controlli), 22 copie rovinate con un solo errore ciascuna, e che i nove programmi validi diano 0 con il piano di carico giusto. Secondo \stc{ELF_CHECK.md} passano tutti i 30 controlli (\stc{OK: 0 test(s) of steps <= 7 failing}).
+\begin{stptable}{@{}P{0.062}P{0.909}@{}}{Le 22 copie rovinate e il passo che le ferma.}{copie}
+Passo & Copie (errore) \\
+\midrule
+2a & \stc{short_51} (file di 51 byte) \\
+2b & \stc{bad_magic} (byte 0 = \stc{'B'}) \\
+2c & \stc{class_64} (byte 4 = 2), \stc{big_endian} (byte 5 = 2), \stc{ident_version_0} (byte 6 = 0) \\
+3a & \stc{type_rel} (\stc{e_type} 1), \stc{machine_x86_64} (\stc{e_machine} 62), \stc{version_0} (\stc{e_version} 0) \\
+3b & \stc{ehsize_64}, \stc{phentsize_56}, \stc{shentsize_64} (il numero è la lunghezza dichiarata) \\
+4b & \stc{phnum_0}, \stc{shnum_0}, \stc{phoff_outside} (= size), \stc{shoff_outside} (size $-$ 10), \stc{truncated} (fine segmento $-$ 1) \\
+5b & \stc{pt_dynamic} (\stc{p_type} 2) \\
+5c & \stc{filesz_gt_memsz} (\stc{p_memsz} + 4), \stc{too_large} (\stc{p_vaddr + p_memsz} = 3073), \stc{segment_outside} (\stc{p_offset} = size) \\
+6c & \stc{vaddr_4} (\stc{p_vaddr} 4), \stc{no_pt_load} (\stc{p_type} 6) \\
+\end{stptable}
+
+\paragraph{La SVC 13 con piani finti (Antonio).} Prima che esistessero i piani 2, 3 e la MPU, su una copia della repo: nove programmi in fila (id 4, 8, 12\dots{} nello slot~0); \stc{nonzero_slot} nello slot~1; quattro slot pieni e il quinto avvio a $-3$; quattro puntatori ostili; nomi di 20 caratteri, di 15 (parte) e inesistenti; 23 immagini IMG1 con una violazione per volta (10 nell'header, 11 nelle voci, 2 ancora valide); tre piani di carico cattivi fermati da \stc{plan_inside_limits}; nessun warning.
+
+\paragraph{Prove ripetute sul build di \texttt{main}.} Con programmi e immagini mai aggiunti alla repo: puntatori e nomi sbagliati, cinque programmi vivi (\stpsez{piano1}); nome duplicato e segnaposto (\stpsez{svc11}); nome di 15 caratteri (compare in \stc{ls} e parte); SVC 12 con il buffer nel codice (il programma legge il nome); tre piani falsificati (\stpsez{rete}); i tre ELF dei casi 1a, 1b, 1c (\stpsez{r7}) rifiutati con $-4$.
+
+\subsection{Controlli automatici e formattazione}\label{stp:ci}
+
+A ogni pull request e a ogni push su \texttt{main} partono due workflow di GitHub Actions (\stc{.github/workflows/}, nella radice della repo; ripresi da una vecchia pull request che non si poteva più unire).
+\begin{stptable}{@{}P{0.13}P{0.42}P{0.40}@{}}{I controlli automatici e il comando equivalente, da lanciare in \texttt{project-base/}.}{ci}
+Workflow & Job & Comando \\
+\midrule
+\stc{tests.yml} & Host tool unit tests (16 test) & \stc{python3 -m unittest discover -s tools} \\
+\stc{tests.yml} & Kernel build and big-suite configuration & \stc{make test-list && make} \\
+\stc{tests.yml} & Big suite in QEMU (lancia small e big) & \stc{make test} \\
+\stc{format.yml} & clang-format & \stc{make format-check} \\
+\stc{format.yml} & black & \stc{black --check .} \\
+\end{stptable}
+Il C di kernel e librerie segue \stc{project-base/.clang-format} con \textbf{clang-format-18} (\stc{make format} riformatta, \stc{make format-check} controlla); \stc{mkimage.py} segue \textbf{black} 26.1.0. Restano esclusi \stc{programs/*.c} e \stc{test-kit/}, da lasciare come distribuiti. La versione conta: se \stc{format-check} passa in locale e fallisce su GitHub, quasi sempre si sta usando un altro clang-format (per esempio quello di Fedora). Sul commit \texttt{a09f5a2} passano entrambi i controlli.
+% =====================================================================
+\section{Bug trovati e correzioni}\label{stp:bug}
+% =====================================================================
+
+Il codice ``prima'' è quello del commit \texttt{beb56c7}; quando esisteva solo su un branch cancellato, è citato dai documenti del gruppo. Nelle figure ``Bug 1'' e ``Bug 3'' sono R1 e I3.
+
+\subsection{Come si è arrivati a \texttt{main}}\label{stp:storia}
+
+\stpfig[0.93\textwidth]{storia_branch}{La storia di \texttt{main} dalle tappe 6--7 in poi, con i risultati dei test ricostruiti.}
+
+\textbf{Tappe 1--5} (fino al 13/11, \texttt{bf4848c}): build, host tool, shell, SVC 11--12, inizio della SVC 13. \textbf{Tappe 6--7} (13--23/11): cinque branch, uniti con un solo commit \emph{squash}, \texttt{beb56c7}. \textbf{Revisione} (23/11): i branch \texttt{fix-svc12-makefile} e \texttt{test\_new}, pull request \#3, \texttt{99e86f8}, l'ultimo commit che cambia il codice. \textbf{25/11}: \texttt{1d0a9b6} porta a LF gli a capo di 44 file, \texttt{a09f5a2} aggiunge \stc{README/RELOC.md}. Con lo squash i singoli commit dei branch non si vedono più: i loro hash vengono dai documenti e non si possono ricontrollare.
+
+\begin{stptable}{@{}P{0.038}P{0.399}P{0.272}P{0.204}@{}}{Tutti i bug.}{bug}
+ & Problema & Effetto & File \\
+\midrule
+I1 & firma di \stc{elf_check_relocs} diversa fra due branch & la build si ferma & \stc{syscall.c} \\
+I2 & \stc{code_size} mai impostato & \stpwx{} spento, slot RWX & \stc{syscall.c} \\
+I3 & \stc{.data} nella stessa sottoregione del codice & dati eseguibili & \stc{prog.ld} \\
+I4 & controllo del confine codice/dati che non scatta mai & controllo morto & \stc{elf_sections.c} \\
+R1 & la regione del codice vieta la scrittura anche al kernel & fault irrecuperabile su una system call lecita & \stc{mpu.c}, \stc{cmsdk.h} \\
+R2 & la SVC 11 controllava solo l'header & \stc{ls} e \stc{run} rispondono in modo diverso & \stc{syscall.c} \\
+R3 & la SVC 12 si fermava un byte prima & \stc{ls} salta i nomi di 15 caratteri & \stc{syscall.c} \\
+R4 & \stc{make run} con un'immagine finta & \stc{error: no valid image} dopo \stc{make clean} & \stc{Makefile} \\
+R5 & \stc{all} definito due volte & Makefile fuorviante & \stc{Makefile} \\
+R6 & helper e costanti ELF scritti due volte & codice duplicato & \stc{elf.c}, \stc{elf_internal.h}, \stc{reloc.c} \\
+R7 & quattro casi di file rovinati o di ripiego pericoloso & caricamento sbagliato, anche fault irrecuperabile & \stc{elf_sections.c}, \stc{reloc.c}, \stc{task.c} \\
+\end{stptable}
+
+\subsection{I bug dell'integrazione}\label{stp:integrazione}
+
+I branch partono tutti da \texttt{bf4848c} e sono stati uniti in quest'ordine sul branch \texttt{integration}, senza conflitti di git:
+\begin{stptable}{@{}P{0.194}P{0.214}P{0.155}P{0.350}@{}}{I branch uniti in \texttt{beb56c7}, ognuno con il suo README.}{branch}
+Branch & Chi & Ultimo commit & Contenuto \\
+\midrule
+\texttt{6\_Elf\_check} & Gianluigi & \texttt{b2ba714} (20/11) & \stc{elf.c}, \stc{elf_internal.h}, \stc{ALIGN(512)} in \stc{prog.ld} \\
+\texttt{6\_Elf\_Check} (C maiuscola) & Athena, fix finale di Simone & \texttt{fea54e0} (23/11) & \stc{elf_sections.c} \\
+\texttt{6\_Reloc} & Simone & \texttt{856794b} (19/11) & \stc{loader.c}, oggi \stc{reloc.c} \\
+\texttt{6\_Loader} & Antonio, fix finali di Simone & \texttt{2711ef9} (23/11) & SVC 13 completa \\
+\texttt{7\_MPU} & Giulio & \texttt{84944e6} (20/11) & \stc{mpu.c}, \stc{code_size}, scelta delle regioni \\
+\end{stptable}
+Poi: \texttt{a5bf66c} aggiunge CI, test kit aggiornato, \stc{make test} e \stc{make format}; \texttt{db2238e} formatta 21 file C e \stc{mkimage.py}; \texttt{53a695b} e \texttt{189587f} rigenerano \stc{build/fs.img} e \stc{build/scratch-os.axf}, arrivati vecchi (\stc{fs.img} era il segnaposto da 25 byte). \textbf{Nessun conflitto non vuol dire che il codice unito funzioni}: questi quattro bug erano invisibili branch per branch.
+
+\paragraph{I1. La firma di \texttt{elf\_check\_relocs}.} \stc{too few arguments to function 'elf_check_relocs'}: su \texttt{6\_Reloc} il prototipo aveva ricevuto il quarto argomento \stc{slot_base}, su \texttt{6\_Loader} la chiamata ne passava ancora tre. Ogni branch era coerente da solo, quindi git non poteva accorgersene. \emph{Correzione} (\texttt{9411fa3}): passare \stc{slot_base}, già calcolato (oggi \stc{syscall.c:505}). \emph{Lezione}: chi cambia un header condiviso lo dice prima di pubblicare. Verificato: togliendo l'argomento, GCC dà lo stesso errore.
+
+\paragraph{I2. \stpwx{} non si attivava.} La build passava, ma \stc{wx_write_code} e \stc{wx_exec_data} non andavano in fault. \stc{task_switch_context} usa le due regioni solo con \stc{code_size > 0}, e nessuno chiamava \stc{task_program_set_code_size}: c'era una riga commentata che scriveva un campo \stc{code_end} inesistente. Restava la regione unica e, con \stc{LOADER_EXECUTABLE} = 1, tutto lo slot era RWX. \emph{Correzione} (\texttt{9411fa3}, \texttt{2711ef9}): la chiamata alla riga 523, dopo la creazione del task. Verificato: senza quella riga \texttt{beb56c7} fa 12/14.
+
+\paragraph{I3. Dati eseguibili.} \stc{wx_exec_data} saltava nei propri dati senza fault. Il codice finisce a \stc{0x2FC}, quindi sono ``codice'' le sottoregioni \stc{0x000}--\stc{0x3FF}; \stc{.data} cominciava subito dopo, a \stc{0x2FC}, dentro la parte eseguibile. Viola B2 e il punto 6.4 della traccia. \emph{Correzione} (\texttt{b2ba714}): \stc{. = ALIGN(512)} in \stc{prog.ld}; ora \stc{.data} sta a \stc{0x400} (\stpsez{confine}).
+
+\stpfig[0.90\textwidth]{bug3_sottoregioni}{Dove finisce \texttt{.data} di \texttt{wx\_exec\_data} senza e con \texttt{ALIGN(512)}.}
+
+\paragraph{I4. Il controllo del confine non scattava mai.} \stc{first_writable_addr} partiva da \stc{0xFFFFFFFF} e non veniva mai aggiornata nel ciclo: il confronto finale era sempre falso. Il primo tentativo (\texttt{0fa0b7f}) era senza graffe:
+\begin{lstlisting}[style=stpc]
+if ( sh.flags & SHF_WRITE )      /* il secondo if vale per OGNI sezione */
+    seen_write = 1;
+    if(sh.addr<first_writable_addr) first_writable_addr = sh.addr;
+else if ( seen_write )
+\end{lstlisting}
+\stc{first_writable_addr} prendeva l'indirizzo di \stc{.text} (0) e tutti i programmi venivano rifiutati. Il compilatore avvisava: \stc{this 'if' clause does not guard... [-Wmisleading-indentation]}. \emph{Correzione} (\texttt{fea54e0}): le graffe (\stc{elf_sections.c:81-94}). Con I4 corretto ma senza I3 i programmi validi vengono rifiutati: le due correzioni vanno insieme.
+
+\begin{stptable}{@{}P{0.42}llP{0.34}@{}}{I risultati durante l'integrazione, riprodotti.}{risultati}
+Stato & small & big & Riprodotto con \\
+\midrule
+unione, prima delle correzioni & \multicolumn{2}{l}{non compila} & chiamata a tre argomenti \\
+senza I2 & & 12/14 & \texttt{beb56c7} senza la riga 523 \\
+con I1 e I2, senza I3 e I4 & & 13/14 & controllo morto, niente \stc{ALIGN}; fallisce \stc{wx_exec_data} \\
+con I4 senza I3 & & 4/14 & controllo giusto, niente \stc{ALIGN} \\
+con il primo tentativo di I4 & 4/10 & 4/14 & \stc{if} senza graffe \\
+I1--I4: \texttt{beb56c7} & 10/10 & 14/14 & \\
+\end{stptable}
+Secondo \stc{INTEGRAZIONE.md} il risultato finale vale su Ubuntu 24.04 (GCC 13) e su Fedora (GCC 15).
+
+\paragraph{Il test kit aggiornato} (annuncio dell'11/11). Quello vecchio voleva \stc{address=0x20002280} per \stc{wx_write_code}, l'indirizzo di \stc{main} nel build del corso; il nuovo accetta ogni indirizzo pari nello slot. Il nostro è \stc{0x200022B4}: con il kit vecchio fallirebbe, e non abbiamo cambiato il codice per inseguirlo.
+
+\subsection{La revisione di \texttt{main}}\label{stp:revisione}
+
+Su \texttt{fix-svc12-makefile}: \texttt{eee6773} (R3), \texttt{162057f} (R4), \texttt{272775f} (R5), \texttt{f6259c7} (R7). Su \texttt{test\_new}: R1, R2, \texttt{9662863} (R6), \texttt{0523230} (formattazione di R2, che faceva fallire \stc{format-check}); il commit \texttt{cd34e8a} faceva più modifiche del richiesto ed è stato annullato da \texttt{0a63606}. Il test kit dava 10/10 e 14/14 prima e dopo: non copre nessuno di questi casi.
+
+\subsubsection{R1: il kernel non poteva scrivere nel codice del programma}\label{stp:r1}
+
+Per la traccia (6.5) un buffer nel proprio codice è un argomento valido. La regione~2 aveva però AP \texttt{110}, sola lettura \emph{anche per il kernel}. Con \stc{sys_image_name(0, in_code, 16)} il kernel accettava giustamente il puntatore, scriveva con la MPU del programma ancora attiva e andava in MemManage (\stc{CFSR=0x82}) in handler mode: fault irrecuperabile, sistema fermo. Nessun test passa a una system call un puntatore al codice; \stc{wx_write_code} scrive \emph{dal programma}, dove il fault è giusto.
+
+\stpfig[0.93\textwidth]{bug1_scrittura_kernel}{Il bug R1 riprodotto con un programma di prova, prima e dopo la correzione.}
+
+\emph{Correzione}: AP \texttt{010} per la sola regione~2 (\stc{mpu.c:92-95}) e la costante nuova in \stc{cmsdk.h:200}. \stpwx{} resta valido: per il programma non cambia niente, e il kernel poteva già scrivere in tutta la RAM fuori dalle regioni attive (la MPU protegge il sistema \emph{dai programmi}). L'alternativa, far restituire $-1$ per i puntatori al codice, viola la specifica e andrebbe ripetuta nelle SVC 8, 12 e in ogni SVC futura che scrive. Verificato con un buffer a \stc{0x20002320}: prima il sistema si ferma, dopo il programma stampa \stc{print_plain}.
+
+\subsubsection{R2: la SVC 11 controllava solo l'header}\label{stp:r2}
+
+Con una directory rovinata (file sovrapposti, carattere non ammesso, nomi uguali) \stc{ls} elencava i programmi e \stc{run} li rifiutava: \stc{image_valid} la usava solo la SVC 13. La traccia (6.1) vuole che una sola regola violata renda invalida tutta l'immagine. Il test kit ha programmi rovinati, mai una directory rovinata. \emph{Correzione}: il vecchio corpo della SVC 11 diventa \stc{image_header_count()}; \stc{image_valid()} la chiama per prima; la SVC 11 restituisce $-1$ se \stc{!image_valid()}, e la SVC 12 eredita tutto. Prima \stc{image_valid} chiamava la SVC 11: lasciandolo così si sarebbero chiamate a vicenda all'infinito.
+
+\subsubsection{R3, R4, R5: SVC 12 e Makefile}
+
+\textbf{R3.} Il ciclo era \stc{i < a2 - 1}: con \stc{capacity} 16 il NUL di un nome di 15 caratteri, nel byte 15, non veniva mai letto e la SVC 12 dava $-1$. \stc{ls} saltava il programma senza dire niente, ma \stc{run} lo avviava. Ora \stc{i < a2} (riga 325).
+
+\textbf{R4.} Dopo \stc{make clean && make run}, \stc{ls} dava \stc{error: no valid image}: \stc{run}, \stc{debug} e \stc{run-trace} dipendevano da \stc{$(IMAGE)}, la regola della base che scriveva il segnaposto. Non si vedeva se si era appena lanciato \stc{make image} o \stc{make test}. Ora la regola segnaposto non c'è più e i tre target dipendono da \stc{image}, che è \stc{.PHONY}: l'immagine si ricrea ogni volta, un secondo in più. La variabile \stc{IMAGE} resta.
+
+\textbf{R5.} \stc{all: $(BIN)} in alto e \stc{all: image} in fondo: \stc{make} somma le dipendenze, quindi funzionava, ma chi leggeva pensava che \stc{make} compilasse solo il kernel. Ora c'è solo \stc{all: image}, subito dopo \stc{.PHONY}: in fondo al file il primo target sarebbe \stc{$(BIN)}, e \stc{make} compilerebbe davvero solo il kernel, come è successo in una prova.
+
+\subsubsection{R6: helper e costanti scritti due volte}\label{stp:r6}
+
+\stc{loader.c} si era riscritto \stc{read16}, \stc{read32}, \stc{fits} (\stc{len <= size && off <= size - len}, equivalente a \stc{elf_fits}) e le costanti, alcune con lo stesso nome (\stc{EH_SHOFF}, \stc{EH_SHNUM}, \stc{SHT_SYMTAB}, \stc{SHT_REL}, \stc{SHF_ALLOC}), altre con uno diverso (\stc{SHDR_SIZE}, \stc{REL_SIZE}, \stc{SYM_SIZE}). \emph{Correzione}: tutto in \stc{elf_internal.h}, con i tre helper \stc{static inline} e le costanti di \stc{SH_*}, \stc{R_*}, \stc{ST_SHNDX}, \stc{SHN_UNDEF}; \stc{SLOT_PROG_MAX} resta in \stc{elf.c}, l'unico che la usa; \stc{loader.c} diventa \stc{reloc.c} con \stc{git mv}, stessi controlli e stesse firme (\stc{syscall.c} e Makefile invariati). Righe: \stc{elf.c} da 499 a 438; \stc{loader.c}/\stc{reloc.c} da 447 a 382, oggi 399 per \stc{abs_seen} (R7); \stc{elf_internal.h} da 104 a 194.
+
+\subsubsection{R7: robustezza contro i file rovinati}\label{stp:r7}
+
+Con i programmi validi non cambia niente. I punti della traccia sono 6.3 (1a, 1c: sezioni, record e site dentro file e slot), 6.6 (i fault che fermano il sistema), 6.4 e 6.7 (caso 2: permessi e MPU a ogni cambio di task).
+\begin{stpdesc}
+  \item[1a. Posizione nel file e indirizzo non confrontati.] Il controllo delle relocation legge la word attraverso la \emph{sezione}, a \stc{sh_offset + (site - sh_addr)}; la copia usa il \emph{blocco}, \stc{file_off + site}. Se \stc{.text} dichiarasse \stc{0x1004} invece di \stc{0x1000}, per il site \stc{0x100} si controllerebbe la word a \stc{0x1104} e nello slot finirebbe quella a \stc{0x1100}. \emph{Correzione}: \stc{sh.offset - v->file_off != sh.addr} rifiuta (\stc{elf_sections.c:64-79}).
+  \item[1b. Stesso site ABS32 due volte.] La base verrebbe sommata due volte: da \stc{0x400} si arriva a \stc{0x40004400} invece di \stc{0x20002400}, un indirizzo che non esiste. Per SFT1 (6.2) la traccia vieta i duplicati, per gli ELF non dice niente: è una difesa in più. \emph{Correzione}: la mappa \stc{abs_seen} (\stpsez{passi3}).
+  \item[1c. Site THM controllati solo con \stc{code_end}.] Con \stc{sh_info} verso \stc{.data} e tutti i record di tipo THM\_CALL nessuna word veniva corretta, il programma partiva con indirizzi sbagliati e il sistema si fermava. \emph{Correzione}: anche il controllo sulla sezione bersaglio (\stc{reloc.c:294-300}).
+  \item[2. Ripiego con lo slot eseguibile.] Il ramo \stc{else} di \stc{task_switch_context} passava \stc{next->executable}: con \stc{code_size} rimasto a~0 lo slot sarebbe stato RWX in silenzio, esattamente I2. \emph{Correzione}: passa sempre 0 (\stc{task.c:462}); un programma senza \stc{code_size} va in \stc{CFSR=0x1} alla prima istruzione, un fallimento visibile.
+\end{stpdesc}
+
+\begin{stpver}[In QEMU, con ELF ricavati da \stc{thumb_ptr}]
+1a: \stc{sh_offset} spostato di 4. 1b: il record \stc{0x2BC} sostituito con una copia di quello a \stc{0x2D8}. 1c: \stc{sh_info} verso \stc{.data} (sezione 3) e i quattro ABS32 trasformati in THM\_CALL. Con \texttt{beb56c7}: 1a viene caricato e per caso gira; 1b dà \stc{CFSR=0x82 address=0x400042e4}, cioè $\texttt{0x2E4} + 2 \times \texttt{0x20002000}$; 1c ferma il sistema con \stc{MemManage: unrecoverable CFSR=0x92 HFSR=0x0}. \texttt{main} li rifiuta tutti e poi \stc{thumb_ptr} parte con id~4. Caso 2: senza la riga 523 di \stc{syscall.c}, con \texttt{main} ogni programma va in \stc{CFSR=0x1}; con \texttt{beb56c7} gira con lo slot eseguibile.
+\end{stpver}
+% =====================================================================
+\section{Scelte, limiti e aggiunte}\label{stp:scelte}
+% =====================================================================
+
+La traccia fissa scheda, formato IMG1, slot (3072 + 1024 byte), scelta del primo slot libero, system call, messaggi, build dei programmi, sottoinsieme ELF e permessi. Lascia a noi moduli, funzioni di supporto, struttura del lettore ELF, regioni MPU e aggiunte che non cambiano un comportamento fissato.
+
+\subsection{Le scelte, in breve}\label{stp:sceltebrevi}
+
+\begingroup\footnotesize
+\begin{longtable}{@{}P{0.38}P{0.48}P{0.08}@{}}
+\caption{Le scelte di progetto e il perché in una riga.}\label{stp:t:scelte}\\
+\toprule
+Scelta & Perché & Dove \\
+\midrule
+\endfirsthead
+\toprule
+Scelta & Perché & Dove \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+Prima si controlla, poi si scrive & il kernel non è fermato dalla MPU; un rifiuto non lascia tracce, nemmeno sull'id & \stpsez{piani} \\
+Nome copiato un byte alla volta, controllando il chiamante & la SVC 13 la può chiamare anche un programma & \stpsez{piano1} \\
+Nome di 16 o più caratteri: $-1$, non $-2$ & senza NUL entro 16 byte non è un nome valido (la prima versione rispondeva ``not found'') & \stpsez{piano1} \\
+Immagine letta sul posto e validata a ogni \stc{ls} e \stc{run} & nessuna copia (R3), al massimo 32 voci, risposte uguali & \stpsez{svc11} \\
+Ordine degli errori $-1$, $-2$, $-3$, $-4$ & lo slot serve prima di guardare il file & \stpsez{ordine} \\
+Un solo contratto, \stc{loader.h}, cambiato solo insieme & lezione di I1 & \stpsez{contratto} \\
+\stc{plan_inside_limits} & un errore del piano 2 non diventa una scrittura fuori dallo slot & \stpsez{rete} \\
+Task creato per ultimo, \stc{code_size} subito dopo & la creazione consuma un id e rende il task pronto & \stpsez{piano6} \\
+Nessuna stampa di debug; nel kernel \stc{kprintf} & il test kit confronta ogni byte; \stc{printf} in una SVC è un HardFault & \stpsez{percorsosvc} \\
+Lettura byte per byte, \stc{elf_fits} senza somme & campi disallineati o rovinati & \stpsez{internal} \\
+Lunghezze dei record fisse (52, 32, 40) & si rifiuta invece di adattarsi & \stpsez{piano2} \\
+Una copia sola per tutti i \stc{PT_LOAD} & il piano ha un solo \stc{file_off} e un solo \stc{copy_size}; più severo della traccia & \stpsez{piano2} \\
+Sola lettura prima delle scrivibili; posizione nel file = indirizzo & \stpwx; stessi byte controllati e copiati & \stpsez{sezioni} \\
+Sezioni scelte per tipo e flag, mai per nome & il nome è solo testo per \stc{readelf} & \stpsez{passi3} \\
+Due funzioni e due giri per le relocation & R9; niente allocazione dinamica nel kernel & \stpsez{ordine} \\
+Garanzie del piano 2 non ricontrollate & sarebbe codice duplicato & \stpsez{piano3} \\
+Controlli sui record di tutte le REL; tipo controllato subito & lo vuole la traccia; il messaggio esce sempre & \stpsez{passi3} \\
+Nessun site ABS32 due volte (mappa di 96 byte) & la base verrebbe sommata due volte & \stpsez{passi3} \\
+Regione~1 sullo slot, regione~2 con le sottoregioni del codice & vince il numero più alto: basta un registro & \stpsez{finestra} \\
+Confine a 512 byte; AP \texttt{010} per il codice & sottoregioni; il kernel deve poter scrivere nella partizione & \stpsez{confine} \\
+Regioni ricalcolate a ogni cambio; slot intero mai eseguibile & un programma non vede gli altri; niente ripiego RWX & \stpsez{mpusched} \\
+\stc{mkimage.py} non controlla gli ELF & spetta al kernel, e i file rotti devono arrivarci & \stpsez{script} \\
+Ordine dei programmi = \stc{PROG_MAP}; \stc{make run} ricrea l'immagine & build riproducibile; mai un'immagine vecchia & \stpsez{makefile} \\
+\end{longtable}
+\endgroup
+
+\subsection{Limiti noti}\label{stp:limiti}
+
+\begin{stpitem}
+  \item \textbf{Resti nello slot.} Si azzera solo il BSS: il nuovo programma può leggere i byte del precedente. Azzerare tutto costerebbe 4096 scritture a caricamento.
+  \item \textbf{Lo stack non ha una protezione propria.} Sta nella stessa regione dei dati: se supera 1~KiB sovrascrive in silenzio dati e BSS. Arrivato al codice la MPU lo bloccherebbe, ma se succede mentre l'hardware salva un frame il fault è irrecuperabile. È una conseguenza del codice, non provata.
+  \item \textbf{Stato di uscita.} Il valore di \stc{main} si perde: 0 dopo una fine normale, $-2$ dopo un fault.
+  \item \textbf{Sottoinsieme ELF.} Programmi linkati a 0, solo \stc{REL} con tre tipi, un blocco unico, \stc{.data} su 512 byte: un ELF valido fatto con un altro linker script può essere rifiutato.
+  \item \textbf{Quattro programmi alla volta}, e chi aspetta un figlio tiene occupato il suo slot.
+  \item \textbf{Otto copie} degli helper inline nel kernel a \stc{-O0} (\stpsez{internal}).
+\end{stpitem}
+
+\subsection{Commenti del codice non aggiornati}\label{stp:commenti}
+
+Vale il comportamento descritto qui. \stc{mpu.h}, commento iniziale: due regioni invece di tre. \stc{task.c:451-453}: parla solo della regione~1. \stc{syscall.c:399} e \stc{405}: l'header ``controllato dalla SVC 11'' (oggi da \stc{image_header_count}); \stc{518}: \stc{executable} ``dipende dalla MPU'' (la scelta è fatta: 1); \stc{TABLE_SIZE}: ``11: numbers 0..10'' (oggi 0..14). \stc{reloc.c:73}: \stc{truncated_elf} (si ferma nel piano 2); \stc{226-227}: \stc{bad_reloc} (si ferma al controllo dei salti); \stc{294-296}: manca la condizione sulla sezione bersaglio; \stc{303-309}: \stc{unsupported_reloc} (fermato dal controllo anticipato). \stc{Makefile}, \stc{debug}: cita \stc{build/demo-rogue/} e \stc{build/quantum-2/}, che non esistono più. \stc{elf_internal.h} ed \stc{elf.c}: esempi su \stc{global_state} con \stc{e_shoff} \stc{0x1363c}, di un'altra toolchain (qui \stc{0x474c}, \stc{e_shnum} 24).
+
+\subsection{Oltre la traccia, e che cosa non c'è}\label{stp:oltre}
+
+\textbf{Controlli in più}, che rifiutano solo file che nessun linker produrrebbe con le nostre regole: copia unica, ordine sola lettura/scrivibile nella big, confine a 512 byte, posizione nel file = indirizzo, site ABS32 doppi, salti dentro la sezione bersaglio, \stc{plan_inside_limits}. \textbf{Strumenti in più}: \stc{make test}, \stc{test-list}, \stc{format}, \stc{format-check}, i due workflow, i 16 test di \stc{mkimage.py}, il test kit nella repo. \textbf{Non c'è} ciò che serve solo alla small (SFT1, \stc{flat}, regione unica RWX) né ciò che la traccia esclude per la big (\stc{RELA}, linking dinamico, altri tipi di relocation).
+% =====================================================================
+\section{Build, esecuzione, test e demo}\label{stp:demo}
+% =====================================================================
+
+Tutti i comandi si lanciano da \stc{project-base/}.
+
+\subsection{Che cosa serve e i comandi}\label{stp:comandi}
+
+Il compilatore ARM bare-metal (\stc{gcc-arm-none-eabi} su Ubuntu; \stc{arm-none-eabi-gcc-cs} e \stc{arm-none-eabi-newlib} su Fedora), \stc{qemu-system-arm}, Python~3; per la formattazione clang-format-18 e black 26.1.0; per il debug \stc{arm-none-eabi-gdb} o \stc{gdb-multiarch}. Versioni verificate in \stpsez{ambiente}.
+
+\begin{stptable}{@{}P{0.310}P{0.661}@{}}{I target del \texttt{Makefile}.}{target}
+Comando & Che cosa fa \\
+\midrule
+\stc{make}, \stc{make all}, \stc{make image} & kernel (\stc{build/scratch-os.axf}), nove programmi (\stc{build/programs/*.elf}) e \stc{build/fs.img} \\
+\stc{make programs} & solo i nove ELF \\
+\stc{make run} & come \stc{make image}, poi QEMU; si esce con Ctrl+C (Ctrl+A poi X qui non funziona) \\
+\stc{make debug} & come \stc{run}, con la CPU ferma al reset e un server GDB sulla porta 1234 \\
+\stc{make run-trace} & come \stc{run}, e QEMU segnala gli accessi a dispositivi non implementati \\
+\stc{make test}, \stc{test-small}, \stc{test-big}, \stc{test-list} & le suite del test kit, o il loro elenco (\stpsez{testkit}) \\
+\stc{make format}, \stc{make format-check} & riformatta il C con clang-format-18, o controlla soltanto \\
+\stc{make clean} & cancella \stc{build/} \\
+\end{stptable}
+
+\begin{lstlisting}[style=stpsh,caption={Riprodurre i risultati e controllare i valori di questo capitolo.}]
+make clean && make && make test        # small 10/10, big 14/14
+make format-check
+python3 -m unittest discover -s tools  # 16 test di mkimage.py
+
+arm-none-eabi-readelf -h build/programs/thumb_ptr.elf # entry, shoff, shnum
+arm-none-eabi-readelf -l build/programs/thumb_ptr.elf # il PT_LOAD
+arm-none-eabi-readelf -S build/programs/thumb_ptr.elf # le sezioni
+arm-none-eabi-readelf -r build/programs/thumb_ptr.elf # le relocation
+arm-none-eabi-readelf -s build/programs/thumb_ptr.elf # i simboli, con i $d
+arm-none-eabi-objdump -d build/programs/thumb_ptr.elf # codice, literal pool
+arm-none-eabi-nm build/scratch-os.axf | grep __program_slots_start
+xxd -l 96 build/fs.img                                  # header e prime voci
+
+gdb-multiarch build/scratch-os.axf # in un secondo terminale
+(gdb) target remote :1234
+\end{lstlisting}
+Dopo \stc{make clean && make run}, \stc{ls} deve elencare i nove programmi.
+
+\paragraph{Il quanto} si cambia con \stc{make QUANTUM=2 run} (con 0 i task cedono la CPU solo da sé), ma prima serve \stc{make clean}: \stc{make} non ricompila se cambiano solo le opzioni. Con un valore diverso da 5 cambia il messaggio di avvio e i test falliscono.
+
+\begin{stpatt}[I file di build e la consegna]
+\stc{build/fs.img} e \stc{build/scratch-os.axf} erano tracciati nella repo fino al commit \texttt{a09f5a2}; il commit \texttt{83f6ede} (``PDF FINALE'') li ha cancellati, ma la traccia li chiede nella consegna. Si rigenerano con \stc{make}. Quando sono tracciati, durante lo sviluppo si rimettono come sul branch prima di ogni \stc{git add} (\stc{git restore build/fs.img build/scratch-os.axf}) e si salvano una volta sola, alla fine. Le loro dimensioni dipendono dalla toolchain.
+\end{stpatt}
+
+\subsection{La demo}\label{stp:demoorale}
+
+\textbf{Esame.} Presentazione di 20 minuti con tutti, poi domande individuali e demo dal vivo; chiunque può ricevere domande su qualunque parte. La demo deve mostrare: caricamento normale, relocation in uno slot diverso da 0, rifiuto di un input sbagliato, recupero da un fault, ELF e \stpwx.
+
+\textbf{Scaletta per ogni parte}, circa tre minuti: che cos'è (20~s); dove sta nella pipeline (40~s, \stpfigr{pipeline_svc13}); i passi (60~s); le scelte da difendere (40~s, \stpsez{sceltebrevi}); il collegamento con gli altri (20~s). Per la SVC 13: ``la shell dice \stc{run nome} e la SVC 13 coordina tutto nell'ordine giusto''; i piani si parlano solo con \stc{loader.h}; nome, immagine, ricerca, slot, controlli, linea di non ritorno, copia, BSS, relocation, task, con i quattro errori; le due scelte sono ``prima si controlla, poi si scrive'' e ``il kernel non si fida di ciò che arriva da un task'', nemmeno del piano di carico.
+
+\begin{stptable}{@{}P{0.320}P{0.651}@{}}{I comandi della demo e che cosa dire.}{demo}
+Comando & Che cosa mostra \\
+\midrule
+\stc{help}, \stc{ls} & la shell; i nove programmi nell'ordine di \stc{PROG_MAP}, letti in FLASH con le SVC 11 e 12 \\
+\stc{run print_plain} & i sei piani; la riga \stc{loader:} è del codice dato; id~4 = generation 1, slot~0 \\
+\stc{run thumb_ptr} & \stc{result=42} da un \texttt{bl} relativo, \stc{thumb=1} da una ABS32 corretta; id~8 \\
+\stc{run nonzero_slot} & un programma chiama la SVC 13: il figlio va nello slot~1, base \stc{0x20003000}, id~5 \\
+\stc{run kernel_store} & scrittura nella RAM della shell: fault recuperabile \\
+\stc{run print_plain} & lo slot~0 è di nuovo libero, id successivo \\
+\stc{run wx_write_code}, \stc{run wx_exec_data} & \stpwx: \stc{CFSR=0x82} con l'indirizzo di \stc{main}, poi \stc{CFSR=0x1} \\
+\stc{run nosuch} & $-2$, \stc{error: program not found} \\
+\stc{run abcdefghijklmnopqrst} & 20 caratteri, nessun NUL nei primi 16 byte: $-1$, \stc{error: program cannot be loaded} \\
+\end{stptable}
+
+\needspace{18\baselineskip}
+\begin{lstlisting}[style=stpout,caption={La demo con make run, trascrizione reale in QEMU. Omessi help e ls (stampano le tre righe di aiuto e i nove nomi) e run nonzero\_slot, id 12, uguale a quella di fine sezione 7.}]
+scratch-os: kernel started
+scheduler: round robin, quantum 5 ticks
+scratch> run print_plain
+loader: print_plain slot=0 base=0x20002000 id=4
+print_plain: hello from a loaded program
+program print_plain exited
+scratch> run thumb_ptr
+loader: thumb_ptr slot=0 base=0x20002000 id=8
+thumb_function_pointer: thumb=1 result=42
+program thumb_ptr exited
+scratch> run kernel_store
+loader: kernel_store slot=0 base=0x20002000 id=16
+kernel_store: writing 0x20000000
+MemManage in loaded program: CFSR=0x82 address=0x20000000
+program kernel_store faulted
+scratch> run print_plain
+loader: print_plain slot=0 base=0x20002000 id=20
+print_plain: hello from a loaded program
+program print_plain exited
+scratch> run wx_write_code
+loader: wx_write_code slot=0 base=0x20002000 id=24
+wx_write_code: storing into code
+MemManage in loaded program: CFSR=0x82 address=0x200022b4
+program wx_write_code faulted
+scratch> run wx_exec_data
+loader: wx_exec_data slot=0 base=0x20002000 id=28
+wx_exec_data: jumping into data
+MemManage in loaded program: CFSR=0x1
+program wx_exec_data faulted
+scratch> run nosuch
+error: program not found
+scratch> run abcdefghijklmnopqrst
+error: program cannot be loaded
+scratch> run  print_plain
+error: program not found
+scratch> helpx
+error: unknown command
+\end{lstlisting}
+
+\paragraph{Il rifiuto dei file rotti.} Non sono nell'immagine di \stc{make run}, ma in quella del test kit. Si avvia QEMU a mano (non con \stc{make run}, che riscrive \stc{build/fs.img}):
+\begin{lstlisting}[style=stpsh]
+make test-big
+qemu-system-arm -machine mps2-an385 -monitor null -nographic -serial stdio \
+  -kernel build/scratch-os.axf \
+  -device loader,file=build/test-kit/big/fs.img,addr=0x00200000,force-raw=on
+\end{lstlisting}
+\stc{ls} elenca i nove programmi e poi \stc{bad_magic}, \stc{bad_header}, \stc{too_large}, \stc{bad_reloc}, \stc{bad_rel_type}, \stc{truncated_elf}. \stc{run} su ognuno stampa \stc{error: program cannot be loaded}; \stc{bad_rel_type} stampa prima \stc{loader: unsupported relocation type 3}. Dopo i rifiuti \stc{run print_plain} ha ancora id~4: è la frase da dire.
+
+\paragraph{Il $-3$.} Servono quattro programmi vivi insieme, e i nove della repo finiscono subito. Si mostra solo con programmi di prova privati (uno che dorme e uno che ne lancia altri), da aggiungere a \stc{PROG_MAP} per la demo (\stpsez{prove}).
+% =====================================================================
+\section{Riferimenti rapidi}\label{stp:riferimenti}
+% =====================================================================
+
+\subsection{Costanti e priorità}\label{stp:costanti}
+
+Gli indirizzi dei simboli sono nella \stptab{simboli}, i formati nella \stptab{img1} e in \stpsez{internal}, i registri della MPU nella \stpfigr{mpu_rasr_bit}.
+\begin{stptable}{@{}P{0.36}P{0.24}P{0.34}@{}}{Le altre costanti.}{costanti}
+Nome & Valore & A che cosa serve \\
+\midrule
+\stc{IMAGE_ADDR}, \stc{FLASH_LIMIT} & \stc{0x00200000}, \stc{0x00400000} & inizio dell'immagine; fine della FLASH (\stc{syscall.c}) \\
+\stc{SLOT_SIZE}, \stc{PROGRAM_MAX} = \stc{SLOT_PROG_MAX} & 4096, 3072 & slot; codice + dati + BSS (\stc{syscall.c}, \stc{elf.c}) \\
+\stc{PROGRAM_TASK_FIRST} & 1 & \stc{tasks[0]} shell, \stc{tasks[1..4]} slot, \stc{tasks[5]} idle \\
+\stc{LOADER_EXECUTABLE} & 1 & flag \stc{executable} dei programmi \\
+\stc{QUANTUM}, \stc{TICK_MS} & 5 tick, 10~ms & quanto del round robin \\
+priorità & fault \stc{0x00}, SVCall \stc{0x80}, UART \stc{0xC0}, PendSV e SysTick \stc{0xE0} & il cambio di task non interrompe una SVC \\
+\end{stptable}
+
+\subsection{Tutti i messaggi}\label{stp:messaggi}
+
+\begin{stptable}{@{}P{0.537}P{0.434}@{}}{Le righe che il sistema può stampare. \texttt{kprintf} usa \texttt{\%x}: minuscolo, senza zeri iniziali.}{messaggi}
+Riga & Chi la stampa e quando \\
+\midrule
+\stc{scratch-os: kernel started} & \stc{main.c}, all'avvio \\
+\stc{scheduler: round robin, quantum 5 ticks} & \stc{task_start_first}, all'avvio \\
+\stc{scratch> } e le righe di \stc{help} e \stc{ls} & la shell \\
+\stc{error: unknown command} & la shell, comando non riconosciuto \\
+\stc{error: no valid image} & la shell, \stc{ls} con la SVC 11 a $-1$ \\
+\stc{error: program not found}, \stc{error: no free slot} & la shell, SVC 13 a $-2$, $-3$ \\
+\stc{error: program cannot be loaded} & la shell, ogni altro negativo della SVC 13 \\
+\stc{loader: <nome> slot=<s> base=0x<base> id=<id>} & \stc{task_program_create} \\
+\stc{loader: unsupported relocation type <N>} & \stc{elf_check_relocs}, prima del rifiuto \\
+\stc{program <nome> exited} & \stc{task_finish_current} \\
+\stc{<Tipo> in loaded program: CFSR=0x<cfsr>[ address=0x<mmfar>]}, poi \stc{program <nome> faulted} & \stc{fault_dispatch} e \stc{task_fault_current}, fault recuperabile \\
+\stc{<Tipo>: unrecoverable CFSR=0x<cfsr> HFSR=0x<hfsr>} & \stc{fault_dispatch}: il sistema si ferma \\
+\end{stptable}
+
+\textbf{Bit di \stc{CFSR}} (parte MemManage): 0 \stc{IACCVIOL}, prelievo di un'istruzione; 1 \stc{DACCVIOL}, accesso ai dati; 3 \stc{MUNSTKERR} e 4 \stc{MSTKERR}, errore nel ripristino e nel salvataggio dello stack; 7 \stc{MMARVALID}, \stc{MMFAR} è valido. \stc{0x82} = 1 + 7, \stc{0x92} = 1 + 4 + 7.
+
+\subsection{Domande possibili all'esame}\label{stp:domande}
+
+Risposte brevi, per ricordare il filo; la spiegazione completa è nella sezione indicata.
+
+\begin{stpdesc}
+  \item[Che ruolo ha la SVC 13?] È l'ingresso e il coordinatore: chiama nell'ordine i controlli e solo dopo scrive. Non sa come si controlla un ELF: decide in base alle risposte degli altri piani (\stpsez{piani}).
+  \item[Che cosa succede da \stc{run print_plain} al codice della SVC 13?] \stc{cmd_run}, stub \texttt{svc \#13}, frame sullo stack, \stc{SVC_Handler}, \stc{svc_dispatch} legge il numero, \stc{table[13]}; il risultato va in \stc{frame[0]}, l'\texttt{r0} della shell (\stpsez{percorsosvc}).
+  \item[Quinto \stc{run} con quattro programmi vivi? E con un file rotto?] In entrambi i casi $-3$: lo slot si sceglie prima di guardare il file, perché serve \stc{slot_base} (\stpsez{ordine}).
+  \item[Nome di 16 caratteri? Di 15? Con caratteri strani?] $-1$; valido; $-2$, perché non si trova (\stpsez{piano1}).
+  \item[Perché si copia il nome invece di usare il puntatore?] Il task non è privilegiato, il kernel sì: leggerebbe per lui memoria che non può leggere (\stpsez{puntatori}).
+  \item[E se il nome fosse a \stc{0xFFFFFFFF} o nella RAM del kernel?] Il controllo di intervallo dà $-1$ senza leggere niente.
+  \item[Come si evita l'overflow?] \stc{off <= size && len <= size - off}, mai \stc{off + len} (\stpsez{internal}).
+  \item[Perché si controlla tutta l'immagine a ogni \stc{run}?] Lo vuole la traccia, costa poco e fa concordare \stc{ls} e \stc{run}. Senza, un offset rotto farebbe leggere fuori dall'immagine o caricare byte a caso (\stpsez{svc11}).
+  \item[Si potrebbe togliere \stc{plan_inside_limits}?] Sì, il piano 2 garantisce già quei fatti; i piani 2 e 3 no (\stpsez{rete}).
+  \item[E se il piano 2 o 3 ha un bug?] Un piano incoerente lo ferma la rete di sicurezza; per entry, \stc{code_end} e relocation il kernel si fida: è il contratto. Il debug comincia dalla SVC 13, per capire quale piano ha detto no.
+  \item[Che cos'è la relocation e chi la fa?] Ogni word con un indirizzo assoluto va corretta con la base dello slot. L'elenco lo lascia \stc{--emit-relocs}; il piano 3 controlla, il piano 5 applica (\stpsez{piano3}, \stpsez{piano5}).
+  \item[Perché ABS32 si corregge e THM\_CALL no?] ABS32 è un indirizzo; i salti sono distanze, e codice e destinazione si spostano insieme.
+  \item[Perché il bit Thumb resta a 1?] La base ha i 12 bit bassi a zero. Se diventasse 0, \texttt{bx} o \texttt{blx} darebbe un UsageFault.
+  \item[E se si correggesse prima della copia?] La copia cancellerebbe le correzioni. La FLASH non si scrive, e lo stesso file può finire in slot diversi.
+  \item[Perché \stc{elf_check_relocs} ha quattro parametri?] Senza \stc{slot_base} il controllo poteva solo essere prudente, contro la base dell'ultimo slot (\stc{word > 0xFFFFFFFF - 0x20005000}), rifiutando word lecite per lo slot~0 (da \stc{0xDFFFB000} a \stc{0xDFFFDFFF}). Il gruppo ha scelto il controllo esatto.
+  \item[Come è stata provata la SVC 13 prima degli altri piani?] Con versioni finte: un \stc{elf_check_layout} con i valori di un ELF valido, un \stc{elf_check_relocs} che risponde 0, un \stc{elf_apply_relocs} semplice. All'integrazione sono state tolte (\stpsez{prove}).
+  \item[Come si collega la SVC 13 alla MPU?] Con \stc{executable} = 1 e \stc{code_size} = \stc{plan.code_end} nel TCB del nuovo task, non in \stc{tcb_current}, che è il chiamante (\stpsez{piano6}).
+  \item[\stc{code_end} deve essere multiplo di 512?] No, è la fine reale del codice; sono i dati a cominciare su un multiplo di 512 (\stpsez{confine}).
+  \item[Perché \stc{executable} da solo non dà \stpwx?] Rende eseguibile o no l'unica regione: tutto o niente. Servono due regioni con permessi diversi (\stpsez{finestra}).
+  \item[Che cosa significano \stc{CFSR=0x82} e \stc{0x1}?] Scrittura nel codice, salto nei dati: entrambi recuperabili (\stpsez{sgarra}).
+  \item[E se \stc{task_program_create} venisse prima dei controlli?] Dopo un rifiuto il programma buono avrebbe id~8 invece di 4 (il test lo vede) e un task pronto avrebbe lo slot da scrivere.
+  \item[E con \stc{stack_top = slot_base + 3072}?] \stc{task_program_create} dà $-1$, la SVC 13 $-4$.
+  \item[Perché nessun altro task interferisce durante la SVC 13?] SVC \stc{0x80}, PendSV e SysTick \stc{0xE0}: lo scheduler non può interromperla.
+  \item[Il programma può finire prima che la shell chiami la SVC 14?] Sì: il suo stato resta salvato e torna subito (\stpsez{attesa}).
+  \item[Il kernel azzera tutto lo slot?] No, solo il BSS: è un limite noto (\stpsez{limiti}).
+  \item[Che cosa controllano i piani 2 e 3?] In due frasi: il piano 2 header, tabelle nel file, segmenti nei 3072 byte e in una copia sola, sezioni, confine a 512 ed entry Thumb nel codice; il piano 3 record e simboli nel file, tipo ammesso, simbolo definito, site al posto giusto, niente overflow né duplicati.
+\end{stpdesc}
+
+\subsection{Glossario}\label{stp:glossario}
+
+\begingroup\small
+\begin{stpitem}
+  \item \textbf{Addendo}: il numero da sommare in una relocation; nella \stc{REL} è già nella word, nella \stc{RELA} (vietata) è nel record.
+  \item \textbf{BSS}: globali che partono da zero; occupano memoria, non byte del file.
+  \item \textbf{Generation}: contatore per slot; \textbf{id} = \stc{generation * 4 + slot}.
+  \item \textbf{Handler mode / thread mode}: modo del processore nelle eccezioni (privilegiato, stack MSP) e nei task (non privilegiato, stack PSP).
+  \item \textbf{Linea di non ritorno}: il punto della SVC 13 dopo il quale si scrive nello slot e nessun passo può fallire.
+  \item \textbf{Literal pool}: word di dati in mezzo al codice, caricate con \stc{ldr}.
+  \item \textbf{Partizione}: la memoria che un task può usare; per un programma, tutto lo slot.
+  \item \textbf{PendSV}: eccezione a priorità minima in cui avviene il cambio di task.
+  \item \textbf{Piano di carico}: la \stc{struct load_plan}. \textbf{Piani 1--6}: le fasi della SVC 13.
+  \item \textbf{\stc{RBAR}, \stc{RASR}, \stc{SRD}}: base della regione MPU; dimensione e permessi; sottoregioni spente. \textbf{\stc{AP}}: lettura e scrittura. \textbf{\stc{XN}}: \emph{execute never}.
+  \item \textbf{Segmento / sezione}: parte dell'ELF da caricare / suddivisione usata dal linker. \textbf{Allocata}: con il flag \texttt{A}, occupa memoria.
+  \item \textbf{Site}: posizione, nello slot, della cosa che una relocation corregge o verifica.
+  \item \textbf{Slot}: area di RAM da 4~KiB per un programma caricato; sono quattro.
+  \item \textbf{Squash}: unione di un branch in un solo commit.
+  \item \textbf{TCB}: \emph{task control block}, la struttura con lo stato di un task.
+\end{stpitem}
+\endgroup
+
+\subsection{Dai README della repo a questo capitolo}\label{stp:mappa}
+
+I file sono in \stc{project-base/README/}, tranne il primo; tra parentesi l'autore, quando il file lo dice. Dove un README descrive una versione intermedia, qui c'è il codice finale.
+\begin{stptable}{@{}P{0.434}P{0.537}@{}}{Dove si trova il contenuto di ogni file.}{mappa}
+File & Sezione \\
+\midrule
+\stc{project-base/README.md} (corso) & \stpsez{base}, \stpsez{memoria} \\
+\stc{BUILD_PROGRAMMI.md} & \stpsez{build}; IMG1 nel kernel e SVC 11--13 in \stpsez{svc} \\
+\stc{HOST_TOOL.md} & \stpsez{host} \\
+\stc{SHELL.md} & \stpsez{shell}, \stpsez{percorsosvc} \\
+\stc{SVC13_LOADER.md} (Antonio) & \stpsez{loader} (piani 1, 4, 6), \stpsez{prove}, \stpsez{demo}, \stpsez{domande} \\
+\stc{ELF_CHECK.md} (Gianluigi) & \stpsez{internal}, \stpsez{piano2}, \stpsez{prove} \\
+\stc{ELF_SECTION.md} (Athena) & \stpsez{sezioni} \\
+\stc{RELOC.md} (Simone) & \stpsez{piano3}, \stpsez{piano5}, \stpsez{ordine} \\
+\stc{MPU_WX.md} (Giulio) & \stpsez{mpu} \\
+\stc{INTEGRAZIONE.md} & \stpsez{storia}, \stpsez{integrazione}, \stpsez{ci} \\
+\stc{FIX_SVC12_MAKEFILE.md}, \stc{Bug1_2_Duplicazioni.md}, \stc{FIX_ROBUSTEZZA.md} & \stpsez{revisione}, \stpsez{comandi} \\
+\stc{Loader_SVC13_pipeline.pdf}, \stc{thumb_ptr_loader_anatomy.pdf} & le figure di \stpsez{loader}, ridisegnate con i valori verificati \\
+\end{stptable}
+
+% --- ripristino delle impostazioni globali ---------------------------------
+\clearpage
+\makeatletter
+\let\@textbottom\stpsavedtextbottom \let\@texttop\stpsavedtexttop
+\makeatother
+\setcounter{secnumdepth}{\stpsavedsecnumdepth}
+\let\lstlistingname\stpsavedlstlistingname
