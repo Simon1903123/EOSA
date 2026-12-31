@@ -22,3 +22,5 @@ _minted-*/
 # File di sistema
 .DS_Store
 Thumbs.db
+
+/build/
